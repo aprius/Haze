@@ -1,6 +1,7 @@
 pub mod agent_hooks;
 pub mod cli;
 mod cli_open;
+mod codex_quota;
 mod commit_message;
 mod dotnet;
 mod file_index;
@@ -686,6 +687,11 @@ async fn agent_hooks_uninstall(agent: String) -> CmdResult<agent_hooks::HookStat
 #[tauri::command]
 async fn agent_limits() -> CmdResult<Vec<agent_hooks::AgentLimit>> {
     blocking(agent_hooks::agent_limits).await
+}
+
+#[tauri::command]
+async fn refresh_codex_quota() -> CmdResult<Option<codex_quota::CodexQuota>> {
+    blocking(codex_quota::refresh).await
 }
 
 #[tauri::command]
@@ -1419,6 +1425,7 @@ pub fn run() {
             agent_hooks_install,
             agent_hooks_uninstall,
             agent_limits,
+            refresh_codex_quota,
             agent_limits_report,
             opencode_config,
             opencode_save_provider,

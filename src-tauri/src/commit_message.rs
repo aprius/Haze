@@ -126,7 +126,7 @@ fn shell_command(command: &str, model: &str) -> Result<Command> {
 }
 
 /// Stops the command and whatever it started.
-fn kill_tree(child: &mut Child) {
+pub(crate) fn kill_tree(child: &mut Child) {
     #[cfg(unix)]
     unsafe {
         libc::kill(-(child.id() as i32), libc::SIGKILL);

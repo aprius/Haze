@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { AgentLimit, LimitAgent, LimitWindow } from "../lib/ipc";
-import { formatResetRemaining, initAgentLimitsWatcher, limitTone, observedWindow, usageStatus, useAgentLimits } from "../store/agentLimits";
+import { formatResetRemaining, limitTone, observedWindow, usageStatus, useAgentLimits, watchAgentLimits } from "../store/agentLimits";
 import { useTerminals } from "../store/terminals";
 import { useWorkspace } from "../store/workspace";
 
@@ -177,6 +177,10 @@ export function AgentLimitsBar() {
   const refresh = useAgentLimits((s) => s.refresh);
   const refreshing = useAgentLimits((s) => s.refreshing);
   const error = useAgentLimits((s) => s.error);
+  const refreshCodex = useAgentLimits((s) => s.refreshCodex);
+  const codexRefreshing = useAgentLimits((s) => s.codexRefreshing);
+  const codexError = useAgentLimits((s) => s.codexError);
+  const codexHistory = useAgentLimits((s) => s.codexHistory);
   const sessions = useTerminals((s) => s.sessions);
   const activeTermId = useWorkspace((s) => (s.activeProjectId ? s.ui[s.activeProjectId]?.activeTerminal : null));
   const [open, setOpen] = useState(false);
@@ -184,7 +188,7 @@ export function AgentLimitsBar() {
   const wrapRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (showAgentLimits) initAgentLimitsWatcher();
+    if (showAgentLimits) return watchAgentLimits();
   }, [showAgentLimits]);
 
   useEffect(() => {
@@ -225,6 +229,7 @@ export function AgentLimitsBar() {
   const visibleAgents = AGENTS.filter(
     (a) => limits[a] !== null || runningAgents.has(a) || a === activeAgent,
   );
+  const detailAgents = AGENTS.filter((agent) => visibleAgents.includes(agent) || (agent === "codex" && codexHistory));
 
   const buildTooltip = (agent: LimitAgent, data: AgentLimit | null): string => {
     const title = AGENT_LABELS[agent] + (data?.label ? ` (${data.label})` : "");
@@ -281,20 +286,24 @@ export function AgentLimitsBar() {
             <button
               type="button"
               className="agent-limits-refresh-btn"
-              onClick={() => void refresh()}
-              disabled={refreshing}
-              title="Reread agent hooks and local session data; does not request quota from the provider"
-              aria-label="Reread usage data"
+              onClick={() => {
+                void refresh();
+                void refreshCodex("manual");
+              }}
+              disabled={refreshing || codexRefreshing}
+              title="Check Codex quota and reread local agent reports"
+              aria-label="Refresh usage"
             >
               ↻
             </button>
           </div>
-          <p className="agent-limits-note">{refreshing ? "Reading usage…" : "Last reported quota. Reread checks local data; run the agent to receive a new report."}</p>
-          {error && <p className="agent-limits-note" role="status">{error}</p>}
+          {codexRefreshing && <p className="agent-limits-note" role="status">Checking Codex quota…</p>}
+          {(codexError || error) && <p className="agent-limits-note" role="status">{codexError || error}</p>}
           <div className="agent-limits-popover-list">
-            {visibleAgents.length === 0 && <span>No usage data yet</span>}
-            {visibleAgents.map((agent) => {
-              const data = limits[agent];
+            {detailAgents.length === 0 && <span>No usage data yet</span>}
+            {detailAgents.map((agent) => {
+              const history = agent === "codex" && !limits.codex ? codexHistory : null;
+              const data = limits[agent] ?? history;
               return (
                 <div key={agent} className="agent-limit-popover-card">
                   <div className="agent-limit-popover-agent">
@@ -302,7 +311,10 @@ export function AgentLimitsBar() {
                     <span className="agent-limit-popover-name">{AGENT_LABELS[agent]}</span>
                     {data?.label && <span className="agent-limit-popover-model">{data.label}</span>}
                   </div>
-                  {data && <p className="agent-limits-note">{usageStatus(data, nowMs)} · {data.accountId ? `Last reported account: ${data.accountId}` : "Account not reported"}</p>}
+                  {data && <p className="agent-limits-note">{usageStatus(data, nowMs)} · {history
+                    ? "Last report, account unverified" : data.accountId
+                    ? `${data.source === "provider" ? "Account" : "Last reported account"}: ${data.accountId}`
+                    : "Account not reported"}</p>}
                   <PopoverWindowRow label="5h" win={data?.fiveHour} nowMs={nowMs} />
                   <PopoverWindowRow label="7d" win={data?.sevenDay} nowMs={nowMs} />
                 </div>

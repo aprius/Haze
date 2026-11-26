@@ -618,9 +618,15 @@ export interface AgentLimit {
   fiveHour?: LimitWindow | null;
   sevenDay?: LimitWindow | null;
   updatedAt: number;
-  source?: "hook" | "session" | null;
+  source?: "hook" | "session" | "provider" | null;
   accountId?: string | null;
   label?: string | null;
+}
+
+export interface CodexQuota {
+  accountId: string | null;
+  limit: AgentLimit | null;
+  error: string | null;
 }
 
 /** A model provider in OpenCode's global config (see opencode_config.rs). */
@@ -717,6 +723,7 @@ export const api = {
   agentHooksInstall: (agent: HookAgent) => invoke<HookStatus>("agent_hooks_install", { agent }),
   agentHooksUninstall: (agent: HookAgent) => invoke<HookStatus>("agent_hooks_uninstall", { agent }),
   agentLimits: () => invoke<AgentLimit[]>("agent_limits"),
+  refreshCodexQuota: () => invoke<CodexQuota | null>("refresh_codex_quota"),
   agentLimitsReport: (limit: AgentLimit) => invoke<AgentLimit[]>("agent_limits_report", { limit }),
   opencodeConfig: () => invoke<OpenCodeConfig>("opencode_config"),
   opencodeSaveProvider: (input: OpenCodeProviderInput) => invoke<OpenCodeConfig>("opencode_save_provider", { input }),

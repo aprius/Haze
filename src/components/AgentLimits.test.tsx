@@ -12,12 +12,13 @@ vi.mock("../store/workspace", () => ({
 vi.mock("../store/terminals", () => ({
   useTerminals: (select: (s: unknown) => unknown) => select({ sessions: {} }),
 }));
-const { limits } = vi.hoisted(() => ({
+const { limits, history } = vi.hoisted(() => ({
   limits: { claude: { agent: "claude", updatedAt: 1 } as AgentLimit | null, codex: null, antigravity: null },
+  history: { current: null as AgentLimit | null },
 }));
 vi.mock("../store/agentLimits", async (original) => ({
   ...await original<typeof import("../store/agentLimits")>(),
-  useAgentLimits: (select: (s: unknown) => unknown) => select({ limits, refresh: vi.fn() }),
+  useAgentLimits: (select: (s: unknown) => unknown) => select({ limits, codexHistory: history.current, refresh: vi.fn() }),
 }));
 import { AgentLimitsBar } from "./AgentLimits";
 
@@ -26,7 +27,7 @@ it("omits agents without usage or sessions from both the bar and open details", 
   expect(html).toContain("agent-limits-popover");
   expect(html).toContain("Claude Code");
   expect(html).not.toContain("Antigravity");
-  expect(html).not.toContain("Codex");
+  expect(html).not.toContain('aria-label="Codex"');
 });
 
 it("shows unknown usage after reset and labels provenance, age, and account", () => {
@@ -48,4 +49,16 @@ it("shows an empty state without listing all providers", () => {
   expect(html).toContain("No usage data yet");
   expect(html).not.toContain("Antigravity");
   expect(html).not.toContain("Claude Code");
+});
+
+it("shows unverified Codex history only in the popover", () => {
+  history.current = { agent: "codex", updatedAt: Date.now(), source: "session", fiveHour: { usedPercent: 42 } };
+  try {
+    const [bar, popover] = renderToStaticMarkup(<AgentLimitsBar />).split('<div class="agent-limits-popover"');
+    expect(bar).not.toContain('aria-label="Codex"');
+    expect(popover).toContain("Last report, account unverified");
+    expect(popover).toContain("42%");
+  } finally {
+    history.current = null;
+  }
 });

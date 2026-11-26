@@ -449,7 +449,7 @@ fn claude_settings_path() -> Result<PathBuf> {
     Ok(home()?.join(".claude").join("settings.json"))
 }
 
-fn codex_home() -> Result<PathBuf> {
+pub(crate) fn codex_home() -> Result<PathBuf> {
     match std::env::var_os("CODEX_HOME") {
         Some(dir) => Ok(PathBuf::from(dir)),
         None => Ok(home()?.join(".codex")),
@@ -1341,7 +1341,7 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> Option<i64> {
     Some(era * 146_097 + doe - 719_468)
 }
 
-fn parse_window_obj(v: &serde_json::Value, now_ms: u64) -> Option<LimitWindow> {
+pub(crate) fn parse_window_obj(v: &serde_json::Value, now_ms: u64) -> Option<LimitWindow> {
     let obj = v.as_object()?;
     let used_percent = obj
         .get("used_percentage")
@@ -1553,9 +1553,24 @@ fn merge_into_limits(list: &mut Vec<AgentLimit>, incoming: AgentLimit, now_ms: u
 }
 
 pub fn save_agent_limit(limit: AgentLimit) -> Result<Vec<AgentLimit>> {
-    let path = agent_limits_path()?;
+    save_limit_at(&agent_limits_path()?, limit)
+}
+
+fn save_limit_at(path: &Path, limit: AgentLimit) -> Result<Vec<AgentLimit>> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    // Lock a stable file because publishing a snapshot replaces the data file.
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+
     let now_ms = now_epoch_ms();
-    let mut list = read_stored_limits(&path)?;
+    let mut list = read_stored_limits(path)?;
     merge_into_limits(&mut list, limit, now_ms);
     for item in &mut list {
         if let Some(w) = item.five_hour.take() {
@@ -1565,15 +1580,10 @@ pub fn save_agent_limit(limit: AgentLimit) -> Result<Vec<AgentLimit>> {
             item.seven_day = Some(normalize_window(w, now_ms));
         }
     }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    // Several agents' statusLines save at once: each writes its own temp file, so two
-    // writes never interleave in one file before the rename.
     static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = path.with_extension(format!("json.{}.{seq}.tmp", std::process::id()));
-    let written = std::fs::write(&tmp, serde_json::to_string(&list)?).and_then(|_| std::fs::rename(&tmp, &path));
+    let written = std::fs::write(&tmp, serde_json::to_string(&list)?).and_then(|_| std::fs::rename(&tmp, path));
     if let Err(e) = written {
         // With a name per write, a failed one would otherwise stay in ~/.haze for good.
         let _ = std::fs::remove_file(&tmp);
@@ -1776,6 +1786,40 @@ pub fn report_agent_limit(limit: AgentLimit) -> Result<Vec<AgentLimit>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn concurrent_processes_preserve_quota_reports() {
+        const CACHE_PATH: &str = "HAZE_TEST_CONCURRENT_QUOTA_PATH";
+        const REPORTS: usize = 16;
+        if let Some(path) = std::env::var_os(CACHE_PATH) {
+            let path = PathBuf::from(path);
+            for index in 0..REPORTS {
+                let limit = serde_json::from_value(json!({
+                    "agent": "claude",
+                    "updatedAt": index,
+                    "accountId": format!("{}-{index}", std::process::id()),
+                    "fiveHour": { "usedPercent": index },
+                })).unwrap();
+                save_limit_at(&path, limit).unwrap();
+            }
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent-limits.json");
+        let mut writers = [0, 1].map(|_| {
+            std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "agent_hooks::tests::concurrent_processes_preserve_quota_reports"])
+                .env(CACHE_PATH, &path)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        });
+        for writer in &mut writers {
+            assert!(writer.wait().unwrap().success());
+        }
+        assert_eq!(read_stored_limits(&path).unwrap().len(), 2 * REPORTS);
+    }
+
     #[test]
     fn stored_limits_survive_trailing_bytes() {
         let dir = std::env::temp_dir().join(format!("haze-limits-{}", std::process::id()));
