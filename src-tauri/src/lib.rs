@@ -909,6 +909,16 @@ async fn csharp_perf(text: String) -> CmdResult<Vec<syntax::PerfMethod>> {
     blocking(move || Ok(syntax::csharp_perf(&text))).await
 }
 
+/// Null checks for the expression at a position (Alt+Enter).
+#[tauri::command]
+async fn csharp_null_check(
+    text: String,
+    position: syntax::Position,
+    indent: String,
+) -> CmdResult<Option<syntax::NullCheck>> {
+    blocking(move || Ok(syntax::csharp_null_check(&text, position, &indent))).await
+}
+
 /// Strings naming tags, layers, scenes… and Instantiate calls, for Unity's inspections.
 #[tauri::command]
 async fn csharp_unity(text: String) -> CmdResult<syntax::UnityCode> {
@@ -1451,6 +1461,7 @@ pub fn run() {
             csharp_outline,
             csharp_perf,
             csharp_unity,
+            csharp_null_check,
             lsp_find_server,
             lsp_start,
             lsp_send,

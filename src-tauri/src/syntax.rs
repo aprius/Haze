@@ -10,6 +10,9 @@ use std::path::Path;
 
 use serde::Serialize;
 
+mod null_check;
+pub use null_check::{csharp_null_check, NullCheck};
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Regions {
     pub comments: Vec<(usize, usize)>,
@@ -78,7 +81,7 @@ pub fn inside(ranges: &[(usize, usize)], start: usize, end: usize) -> bool {
 // ---------------------------------------------------------------- outline
 
 /// A 0-based line and UTF-16 column, as in LSP.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, serde::Deserialize)]
 pub struct Position {
     pub line: u32,
     pub character: u32,

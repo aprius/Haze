@@ -399,6 +399,14 @@ export interface PerfMethod {
   arrayAccess: SourceRange[];
 }
 
+/** Null checks for the expression at a position (syntax/null_check.rs). */
+export interface NullCheck {
+  expression: string;
+  /** The type it is declared with in the file, when that shows. */
+  typeName: string | null;
+  fixes: { title: string; range: SourceRange; text: string }[];
+}
+
 /** A string a script passes to Unity that names a tag, a layer, a scene… (syntax.rs). */
 export interface UnityRef {
   kind: "tag" | "layer" | "axis" | "scene" | "sceneIndex" | "editorScene" | "resource" | "resourceFolder" | "animatorState" | "shader";
@@ -793,6 +801,7 @@ export const api = {
   csharpOutline: (text: string) => invoke<OutlineSymbol[]>("csharp_outline", { text }),
   csharpPerf: (text: string) => invoke<PerfMethod[]>("csharp_perf", { text }),
   csharpUnity: (text: string) => invoke<UnityCode>("csharp_unity", { text }),
+  csharpNullCheck: (text: string, position: SourceRange["start"], indent: string) => invoke<NullCheck | null>("csharp_null_check", { text, position, indent }),
   lspFindServer: () => invoke<ServerCommand | null>("lsp_find_server"),
   lspStart: (cwd: string) => invoke<{ id: number; kind: ServerCommand["kind"] }>("lsp_start", { cwd }),
   lspSend: (id: number, message: unknown) => invoke<void>("lsp_send", { id, message }),

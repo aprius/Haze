@@ -28,6 +28,7 @@ import {
 } from "./convert";
 import { applyWorkspaceEdit, type WorkspaceEdit } from "../workspaceEdit";
 import { importedNamespace } from "../csharpUsings";
+import { declaresValueType, hoverValueType, nullableType } from "../csharpNullCheck";
 import { ensureBuffer, filePath, getModel, isVirtualPath, setVirtualSource } from "../buffers";
 import { MIN_PREFIX, pickInline, typedEdit, type LspCompletionItem } from "./inline";
 import { buildHover, declarationAt, type Declaration } from "./hoverDoc";
@@ -981,6 +982,31 @@ async function disableRule(session: CsharpSession, path: string, code: string) {
   toast(`${code} turned off in ${config}`);
 }
 
+/** Whether the value named at `position` can be null; `declared` is its type when the file shows it. */
+async function canBeNull(model: monaco.editor.ITextModel, position: monaco.IPosition, declared: string | null, exact: boolean, token: monaco.CancellationToken): Promise<boolean> {
+  const s = ready(model);
+  let type = declared;
+  if (s) {
+    // Roslyn knows better: what `var` is, a type's alias, a name that is a type.
+    const res = await s.request<{ contents: unknown } | null>("textDocument/hover", docParams(model, position), token).catch(() => null);
+    if (res) type = hoverValueType(markupToString(res.contents)) ?? (s.ready ? null : declared);
+  }
+  if (!type) return false;
+  const answer = nullableType(type);
+  if (answer === "yes" || answer === "no") return answer === "yes";
+  // Its declaration tells a struct or an enum from a class; not on each move of
+  // the caret (the light bulb), as Roslyn may have to decompile it.
+  if (s && exact) {
+    const isValue = await s
+      .request<unknown>("textDocument/typeDefinition", docParams(model, position), token)
+      .then((d) => hoverDeclaration(toLocations(d)[0]))
+      .then((decl) => decl && declaresValueType(decl.header, type))
+      .catch(() => null);
+    if (isValue !== null) return !isValue;
+  }
+  return answer === "likely";
+}
+
 const LSP_SEVERITY: Record<number, number> = { 8: 1, 4: 2, 2: 3, 1: 4 };
 
 /** A build's marker as the diagnostic it was. */
@@ -1565,6 +1591,34 @@ export function registerProviders(): void {
         );
       }
       return { actions, dispose() {} };
+    },
+  });
+
+  // Rider's "Check for null" on the expression at the caret.
+  L.registerCodeActionProvider("csharp", {
+    async provideCodeActions(model, range, context, token) {
+      const none = { actions: [], dispose() {} };
+      if (model.uri.scheme !== "file") return none;
+      const position = { lineNumber: range.startLineNumber, column: range.startColumn };
+      const word = model.getWordAtPosition(position);
+      // A caret, or a selection within the name.
+      if (!word || range.endLineNumber !== range.startLineNumber || range.endColumn > word.endColumn) return none;
+      const version = model.getVersionId();
+      const { tabSize, insertSpaces } = model.getOptions();
+      const check = await api.csharpNullCheck(model.getValue(), toLspPosition(position), insertSpaces ? " ".repeat(tabSize) : "\t").catch(() => null);
+      if (!check || token.isCancellationRequested) return none;
+      // At the name's start: at its end Roslyn takes the member after it.
+      const start = { lineNumber: position.lineNumber, column: word.startColumn };
+      if (!(await canBeNull(model, start, check.typeName, context.trigger === monaco.languages.CodeActionTriggerType.Invoke, token))) return none;
+      if (token.isCancellationRequested || model.isDisposed() || model.getVersionId() !== version) return none;
+      return {
+        actions: check.fixes.map((f) => ({
+          title: f.title,
+          kind: "quickfix",
+          edit: { edits: [{ resource: model.uri, versionId: version, textEdit: { range: toMonacoRange(f.range), text: f.text } }] },
+        })),
+        dispose() {},
+      };
     },
   });
 
