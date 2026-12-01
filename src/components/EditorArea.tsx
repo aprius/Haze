@@ -1790,7 +1790,10 @@ function EditorGroupView({ project, group }: { project: Project; group: L.Editor
     if (!editor || !reveal || reveal.group !== group.id || reveal.path !== active || !ready) return;
     const pos = { lineNumber: reveal.line, column: reveal.column };
     editor.setPosition(pos);
-    editor.revealPositionInCenter(pos);
+    // At once, not smoothly: Code Vision's lenses shown in a file just opened move
+    // its lines down, and Monaco does not correct a scroll under way for them, so
+    // it would end far above the line.
+    editor.revealPositionInCenter(pos, monaco.editor.ScrollType.Immediate);
     editor.focus();
     notePlace(project.id, { path: active, line: reveal.line, column: reveal.column, group: group.id });
     useWorkspace.setState({ reveal: null });
