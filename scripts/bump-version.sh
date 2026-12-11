@@ -17,6 +17,14 @@ node -e '
   fs.writeFileSync(toml, fs.readFileSync(toml, "utf8").replace(/^version = ".*"/m, `version = "${v}"`));
 ' "$version"
 # Cargo writes the haze package's new version into Cargo.lock.
-(cd src-tauri && { cargo metadata --format-version 1 --offline >/dev/null 2>&1 || cargo metadata --quiet --format-version 1 >/dev/null; })
+# Its stderr stays visible on the network attempt, so "Blocking waiting for file lock"
+# and index-update progress show instead of a silent hang.
+echo "Updating Cargo.lock..."
+(cd src-tauri && {
+  cargo metadata --format-version 1 --offline >/dev/null 2>&1 || {
+    echo "Offline resolve failed; fetching the crates.io index (may take a while)..."
+    cargo metadata --format-version 1 >/dev/null
+  }
+})
 
 echo "Haze $version"
