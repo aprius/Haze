@@ -120,3 +120,26 @@ describe("resumeCommand", () => {
     expect(resumeCommand("claude", "")).toBeNull();
   });
 });
+
+describe("projectAgentState", () => {
+  const agent = (state: AgentStatus["state"], checks?: AgentStatus["checks"]): AgentStatus => ({ agent: "claude", state, message: null, at: 0, checks });
+  const on = (a: AgentStatus | null) => ({ projectId: "p", agent: a });
+
+  it("puts an unseen error, then a question, then an unseen finish ahead of work", async () => {
+    const { projectAgentState } = await import("./terminals");
+    const sessions = { a: on(agent("working")), b: on(agent("done")), c: on(agent("waiting")), d: on(agent("error")) };
+    expect(projectAgentState(sessions, { b: true, d: true }, "p")).toBe("error");
+    expect(projectAgentState(sessions, { b: true }, "p")).toBe("waiting");
+    expect(projectAgentState({ a: sessions.a, b: sessions.b }, { b: true }, "p")).toBe("done");
+    expect(projectAgentState({ a: sessions.a, b: sessions.b }, {}, "p")).toBe("working");
+    expect(projectAgentState({ b: sessions.b }, {}, "p")).toBeNull();
+    expect(projectAgentState(sessions, {}, "other")).toBeNull();
+  });
+
+  it("reads a stale mark on an agent back at work, or a turn still checking, as working", async () => {
+    const { projectAgentState } = await import("./terminals");
+    expect(projectAgentState({ a: on(agent("working")) }, { a: true }, "p")).toBe("working");
+    const checking = agent("done", [{ name: "tests", state: "running" }] as AgentStatus["checks"]);
+    expect(projectAgentState({ a: on(checking) }, { a: true }, "p")).toBe("working");
+  });
+});

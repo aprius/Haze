@@ -9,7 +9,7 @@ import { toggleThemeMode, useTheme } from "../lib/theme";
 import { useDotnet } from "../store/dotnet";
 import { useGit } from "../store/git";
 import { useTasks } from "../store/tasks";
-import { busyTerminals, closeTerminal, shownState, useTerminals } from "../store/terminals";
+import { busyTerminals, closeTerminal, projectAgentState, useTerminals, type ProjectAgentState } from "../store/terminals";
 import { useTree } from "../store/tree";
 import { toggleCommitWindow, useUi } from "../store/ui";
 import { openRelease, updateLabel, updateNow, useUpdates } from "../store/updates";
@@ -91,16 +91,16 @@ async function removeFromList(project: Project) {
   useWorkspace.getState().removeProject(project.id);
 }
 
-/** Dot on a project's avatar when one of its agents needs a look. */
+/** Dot on a project's avatar: what its agents are doing, or that one needs a look. */
+const BADGE_TITLE: Record<ProjectAgentState, string> = {
+  error: "An agent stopped with an error",
+  waiting: "An agent needs your input",
+  done: "An agent finished",
+  working: "An agent is working",
+};
 function AgentBadge({ projectId }: { projectId: string }) {
-  const state = useTerminals((s) => {
-    const mine = Object.entries(s.sessions).filter(([, x]) => x.projectId === projectId);
-    // Waiting for input stays visible until answered; "done" only until seen.
-    if (mine.some(([, x]) => x.agent?.state === "waiting")) return "waiting";
-    if (mine.some(([id]) => s.attention[id])) return "done";
-    return mine.some(([, x]) => x.agent && shownState(x.agent) === "working") ? "working" : null;
-  });
-  return state ? <span className={"rail-agent " + state} title={state === "waiting" ? "An agent needs your input" : state === "done" ? "An agent finished" : "An agent is working"} /> : null;
+  const state = useTerminals((s) => projectAgentState(s.sessions, s.attention, projectId));
+  return state ? <span className={"rail-agent " + state} title={BADGE_TITLE[state]} /> : null;
 }
 
 /** Shown while a newer Haze release is out. */

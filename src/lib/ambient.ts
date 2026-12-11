@@ -15,7 +15,7 @@
 // With Agent status glow on, the terminal island glows instead in the state of
 // the active project's agents (the rail's badge, src/components/Shell.tsx):
 // failed, waiting for you, done until seen, or working, fainter.
-import { shownState, useTerminals } from "../store/terminals";
+import { projectAgentState, useTerminals, type ProjectAgentState } from "../store/terminals";
 import { useWorkspace } from "../store/workspace";
 import { useBackdrop, useBackdropImage } from "./backdrop";
 import { useGlass, useTheme } from "./theme";
@@ -163,7 +163,7 @@ function hsl(r: number, g: number, b: number): [number, number, number] {
   return [h * 60, s, l];
 }
 
-type AgentLight = "error" | "waiting" | "done" | "working";
+type AgentLight = ProjectAgentState;
 const AGENT_LIGHT: Record<AgentLight, [colour: string, alpha: number]> = {
   error: ["--mk-red", 0.7],
   waiting: ["--mk-yellow", 0.7],
@@ -174,12 +174,7 @@ const AGENT_LIGHT: Record<AgentLight, [colour: string, alpha: number]> = {
 function agentLight(): AgentLight | null {
   if (!useBackdrop.getState().agentGlow) return null;
   const { sessions, attention } = useTerminals.getState();
-  const project = useWorkspace.getState().activeProjectId;
-  const mine = Object.entries(sessions).filter(([, x]) => x.projectId === project);
-  if (mine.some(([id, x]) => x.agent?.state === "error" && attention[id])) return "error";
-  if (mine.some(([, x]) => x.agent?.state === "waiting")) return "waiting";
-  if (mine.some(([id]) => attention[id])) return "done";
-  return mine.some(([, x]) => x.agent && shownState(x.agent) === "working") ? "working" : null;
+  return projectAgentState(sessions, attention, useWorkspace.getState().activeProjectId);
 }
 
 /** The theme's colour for an agent state, as the canvas takes it; read once a theme. */

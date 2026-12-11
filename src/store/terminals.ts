@@ -29,6 +29,27 @@ export const isChecking = (a: AgentStatus | null | undefined): boolean =>
 /** The state a badge shows: "done" stays "working" while the turn's checks run. */
 export const shownState = (a: AgentStatus): AgentStatus["state"] => (isChecking(a) ? "working" : a.state);
 
+export type ProjectAgentState = "error" | "waiting" | "done" | "working";
+
+/**
+ * The one state that sums up a project's agents, most urgent first: an unseen
+ * error, a question waiting for you, an unseen finished turn, then work going on.
+ * A mark for a look counts only while the agent still is in the state it marked.
+ */
+export function projectAgentState(
+  sessions: Record<string, { projectId: string | null; agent: AgentStatus | null }>,
+  attention: Record<string, boolean>,
+  projectId: string | null,
+): ProjectAgentState | null {
+  const agents = Object.entries(sessions)
+    .filter(([, x]) => x.projectId === projectId && x.agent)
+    .map(([id, x]) => ({ a: x.agent!, seen: !attention[id] }));
+  if (agents.some(({ a, seen }) => a.state === "error" && !seen)) return "error";
+  if (agents.some(({ a }) => a.state === "waiting")) return "waiting";
+  if (agents.some(({ a, seen }) => !seen && needsLook(a))) return "done";
+  return agents.some(({ a }) => shownState(a) === "working") ? "working" : null;
+}
+
 export const failedChecks = (a: AgentStatus | null | undefined) => a?.checks?.filter((c) => c.state === "fail") ?? [];
 
 /** One line per check, for tooltips. */
@@ -193,7 +214,11 @@ function onAgent(id: string, status: AgentStatus | null) {
   if (!prev) return;
   useTerminals.setState((s) => ({ sessions: { ...s.sessions, [id]: { ...prev, agent: status } } }));
   trackAgentSession(prev.projectId, id, prev.title, prev.cwd, status);
-  if (!status || !needsLook(status)) return cancelDone(id);
+  if (!status || !needsLook(status)) {
+    // Back at work (or gone): a mark from its last turn no longer says anything true.
+    cancelDone(id);
+    return acknowledge(id);
+  }
   // A check finishing on a turn already announced (or about to be) is not news.
   if (needsLook(prev.agent) && prev.agent?.state === status.state) return;
   if (status.state !== "done") return announce(id);

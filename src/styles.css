@@ -4636,12 +4636,12 @@ html:has(.float-external) body {
 
 .rail-agent {
   position: absolute;
-  left: 2px;
-  bottom: 2px;
-  width: 8px;
-  height: 8px;
+  left: 1px;
+  bottom: 1px;
+  width: 11px;
+  height: 11px;
   border-radius: 50%;
-  border: 1px solid var(--bg-solid, var(--bg));
+  border: 2px solid var(--bg-solid, var(--bg));
 }
 .rail-agent.working {
   background: var(--mk-cyan);
@@ -4652,6 +4652,9 @@ html:has(.float-external) body {
 }
 .rail-agent.done {
   background: var(--mk-green);
+}
+.rail-agent.error {
+  background: var(--danger);
 }
 
 /* Settings: a fixed-size window that always fits the Haze window, with a category sidebar
