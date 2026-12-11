@@ -1,7 +1,7 @@
 // Terminal sessions live in the PTY host; this mirrors their list and routes
 // host events to the xterm views.
 import { create } from "zustand";
-import { api, errorMessage, onPtyEvent, type AgentStatus, type PtyEvent, type SessionInfo } from "../lib/ipc";
+import { api, errorMessage, onPtyEvent, type AgentSessionSummary, type AgentStatus, type PtyEvent, type SessionInfo } from "../lib/ipc";
 import { useTheme } from "../lib/theme";
 import { projectForPath, useWorkspace, type AgentSessionRef } from "./workspace";
 
@@ -102,17 +102,61 @@ function trackAgentSession(projectId: string | null, id: string, title: string, 
   const cur = ui.agentSessions[id];
   const next: AgentSessionRef | undefined =
     status?.sessionId && resumeCommand(status.agent, status.sessionId)
-      ? { agent: status.agent, sessionId: status.sessionId, cwd, title }
-      : status
-        ? cur // a status without a conversation (a notification) changes nothing
-        : undefined;
-  if (next === cur || (next && cur && next.agent === cur.agent && next.sessionId === cur.sessionId && next.title === cur.title && next.cwd === cur.cwd)) return;
+      ? { agent: status.agent, sessionId: status.sessionId, cwd, title, state: status.state, at: status.at }
+      : status && cur && status.agent === cur.agent
+        ? { ...cur, state: status.state, at: status.at } // a status without the id (a notification): same conversation
+        : status
+          ? cur
+          : undefined;
+  const same = (a: AgentSessionRef, b: AgentSessionRef) =>
+    a.agent === b.agent && a.sessionId === b.sessionId && a.title === b.title && a.cwd === b.cwd && a.state === b.state && a.at === b.at;
+  if (next === cur || (next && cur && same(next, cur))) return;
   useWorkspace.getState().updateUi(projectId, (u) => {
     const agentSessions = { ...u.agentSessions };
     if (next) agentSessions[id] = next;
     else delete agentSessions[id];
     return { agentSessions };
   });
+}
+
+/** Summaries of conversations offered for resuming, by session id: read once from the agent's transcript. */
+const summaries = new Map<string, Promise<AgentSessionSummary | null>>();
+
+/** What the conversation was about (title, last prompt), or null when its transcript is not found. */
+export function agentSessionSummary(agent: string, sessionId: string): Promise<AgentSessionSummary | null> {
+  const key = `${agent}:${sessionId}`;
+  let p = summaries.get(key);
+  if (!p) {
+    p = api.agentSessionSummary(agent, sessionId).catch(() => null);
+    summaries.set(key, p);
+  }
+  return p;
+}
+
+/** "working" → what the agent was doing when its terminal went, for the resume banner. */
+export function interruptedWhat(state: AgentSessionRef["state"]): string | null {
+  switch (state) {
+    case "working":
+      return "cut off mid-turn";
+    case "waiting":
+      return "was waiting for you";
+    case "error":
+      return "had stopped with an error";
+    case "done":
+    case "idle":
+      return "had finished its turn";
+    default:
+      return null;
+  }
+}
+
+/** "5m ago", "3h ago", "2d ago". */
+export function ago(ms: number, now = Date.now()): string {
+  const s = Math.max(0, Math.round((now - ms) / 1000));
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+  return `${Math.floor(s / 86400)}d ago`;
 }
 
 const resuming = new Set<string>();

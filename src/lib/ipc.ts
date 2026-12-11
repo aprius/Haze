@@ -115,6 +115,14 @@ export interface AgentStatus {
   sessionId?: string | null;
 }
 
+/** What an agent conversation was about, read from the agent's own transcript. */
+export interface AgentSessionSummary {
+  title: string | null;
+  lastPrompt: string | null;
+  prompts: number;
+  updatedAt: number | null;
+}
+
 export interface AgentCheck {
   name: string;
   state: "running" | "ok" | "fail";
@@ -731,6 +739,7 @@ export const api = {
   agentHooksInstall: (agent: HookAgent) => invoke<HookStatus>("agent_hooks_install", { agent }),
   agentHooksUninstall: (agent: HookAgent) => invoke<HookStatus>("agent_hooks_uninstall", { agent }),
   agentLimits: () => invoke<AgentLimit[]>("agent_limits"),
+  agentSessionSummary: (agent: string, sessionId: string) => invoke<AgentSessionSummary | null>("agent_session_summary", { agent, sessionId }),
   refreshCodexQuota: () => invoke<CodexQuota | null>("refresh_codex_quota"),
   agentLimitsReport: (limit: AgentLimit) => invoke<AgentLimit[]>("agent_limits_report", { limit }),
   opencodeConfig: () => invoke<OpenCodeConfig>("opencode_config"),

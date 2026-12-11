@@ -18,7 +18,7 @@ vi.mock("../lib/ipc", () => ({
 
 vi.mock("../lib/theme", () => ({ useTheme: { getState: () => ({ mode: "dark" }) } }));
 
-const { checkLines, failedChecks, isChecking, needsLook, newTerminal, reconcileViews, resumeCommand, shownState, useTerminals } = await import("./terminals");
+const { ago, checkLines, failedChecks, interruptedWhat, isChecking, needsLook, newTerminal, reconcileViews, resumeCommand, shownState, useTerminals } = await import("./terminals");
 const { defaultUi, useWorkspace } = await import("./workspace");
 
 function session(id: string, projectId: string | null = "p"): SessionInfo {
@@ -87,6 +87,23 @@ describe("agent checks", () => {
     const done = status("done", [check("compile", "ok"), check("lint", "fail", "2 issues"), check("style", "running")]);
     expect(checkLines(done)).toEqual(["✓ compile", "✗ lint — 2 issues", "… style"]);
     expect(failedChecks(done).map((c) => c.name)).toEqual(["lint"]);
+  });
+});
+
+describe("resume banner wording", () => {
+  it("says how the conversation ended", () => {
+    expect(interruptedWhat("working")).toBe("cut off mid-turn");
+    expect(interruptedWhat("waiting")).toBe("was waiting for you");
+    expect(interruptedWhat("done")).toBe("had finished its turn");
+    expect(interruptedWhat(undefined)).toBeNull();
+  });
+
+  it("says how long ago", () => {
+    const now = 10_000_000_000;
+    expect(ago(now - 20_000, now)).toBe("just now");
+    expect(ago(now - 5 * 60_000, now)).toBe("5m ago");
+    expect(ago(now - 3 * 3_600_000, now)).toBe("3h ago");
+    expect(ago(now - 2 * 86_400_000, now)).toBe("2d ago");
   });
 });
 

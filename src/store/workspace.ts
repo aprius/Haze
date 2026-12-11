@@ -5,6 +5,7 @@ import { create } from "zustand";
 import * as L from "../lib/editorLayout";
 import { basename, isWithin } from "../lib/path";
 import { renameNavPaths } from "../lib/navHistory";
+import type { AgentStatus } from "../lib/ipc";
 
 export type { EditorTab } from "../lib/editorLayout";
 
@@ -71,6 +72,10 @@ export interface AgentSessionRef {
   sessionId: string;
   cwd: string;
   title: string;
+  /** The agent's state when last heard from: "working" means it was cut off mid-turn. Absent from older saves. */
+  state?: AgentStatus["state"];
+  /** When that was, in ms since the epoch. */
+  at?: number;
 }
 
 export interface Reveal {

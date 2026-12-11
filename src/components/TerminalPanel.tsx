@@ -7,14 +7,14 @@ import "@xterm/xterm/css/xterm.css";
 import { ChevronDown, ChevronRight, ChevronUp, Plus, Search, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { codeFontFamily, loadCodeFont, useFonts } from "../lib/fonts";
-import { api } from "../lib/ipc";
+import { api, type AgentSessionSummary } from "../lib/ipc";
 import { isWindows, matches, shortcutLabel } from "../lib/keymap";
 import { findPathCandidates, parseOscCwd } from "../lib/termLinks";
 import { afterSplitDrag, splitDragging } from "../lib/splitDrag";
 import { terminalTheme, useGlass, useTheme } from "../lib/theme";
-import { agentBadge, agentName, checkLines, closeTerminal, dismissAgentSession, failedChecks, isChecking, newTerminal, reconcileViews, resumeAgent, shownState, subscribeSession, syncSessions, terminalsListening, useTerminals } from "../store/terminals";
+import { agentBadge, agentName, agentSessionSummary, ago, checkLines, closeTerminal, dismissAgentSession, failedChecks, interruptedWhat, isChecking, newTerminal, reconcileViews, resumeAgent, shownState, subscribeSession, syncSessions, terminalsListening, useTerminals } from "../store/terminals";
 import { popupClosed } from "../store/ui";
-import { useWorkspace, type Project } from "../store/workspace";
+import { useWorkspace, type AgentSessionRef, type Project } from "../store/workspace";
 import { openMenu } from "./Overlays";
 
 // xterm instances outlive React mounts so switching tabs or projects keeps
@@ -598,23 +598,58 @@ export function TerminalPanel({ project }: { project: Project }) {
       {connected &&
         Object.entries(ui?.agentSessions ?? {})
           .filter(([id]) => !sessions[id])
-          .map(([id, r]) => (
-            <div key={id} className="banner">
-              {agentName(r.agent)} · {r.title} ended with its terminal.
-              <button className="btn small" onClick={() => void resumeAgent(project.id, id)}>
-                Resume
-              </button>
-              <button className="btn small" onClick={() => dismissAgentSession(project.id, id)}>
-                Dismiss
-              </button>
-            </div>
-          ))}
+          .map(([id, r]) => <ResumeBanner key={id} projectId={project.id} terminalId={id} session={r} />)}
       {searching && active && <SearchBar id={active} onClose={() => setSearching(false)} />}
       <div className="terminal-body">
         {order.map((id) => (
           <TerminalView key={id} id={id} project={project} active={id === active} />
         ))}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Offers to resume an agent conversation whose terminal is gone, saying what
+ * it was about (title and last prompt from the agent's transcript) and how it
+ * ended, so you can tell whether it is worth resuming.
+ */
+function ResumeBanner({ projectId, terminalId, session: r }: { projectId: string; terminalId: string; session: AgentSessionRef }) {
+  const [summary, setSummary] = useState<AgentSessionSummary | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    void agentSessionSummary(r.agent, r.sessionId).then((s) => live && setSummary(s));
+    return () => {
+      live = false;
+    };
+  }, [r.agent, r.sessionId]);
+  const title = summary?.title ?? summary?.lastPrompt ?? r.title;
+  const when = r.at ?? summary?.updatedAt ?? null;
+  const how = interruptedWhat(r.state);
+  const facts = [how, when ? ago(when) : null, summary?.prompts ? `${summary.prompts} prompt${summary.prompts === 1 ? "" : "s"}` : null].filter(Boolean);
+  // The last prompt only when it says more than the title it would repeat.
+  const last = summary?.lastPrompt && summary.lastPrompt !== title ? summary.lastPrompt : null;
+  return (
+    <div className={`banner resume-banner${r.state === "working" ? " warn" : ""}`}>
+      <div className="resume-text">
+        <div className="resume-title" title={`${title}\n${r.cwd}`}>
+          <strong>{agentName(r.agent)}</strong> · {title}
+        </div>
+        <div className="resume-meta">
+          {facts.length ? `Ended with its terminal: ${facts.join(" · ")}` : "Ended with its terminal."}
+        </div>
+        {last && (
+          <div className="resume-last" title={last}>
+            Last prompt: {last}
+          </div>
+        )}
+      </div>
+      <button className="btn small" onClick={() => void resumeAgent(projectId, terminalId)}>
+        Resume
+      </button>
+      <button className="btn small" onClick={() => dismissAgentSession(projectId, terminalId)}>
+        Dismiss
+      </button>
     </div>
   );
 }

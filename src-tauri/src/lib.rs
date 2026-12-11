@@ -1,4 +1,5 @@
 pub mod agent_hooks;
+mod agent_sessions;
 pub mod cli;
 mod cli_open;
 mod codex_quota;
@@ -687,6 +688,15 @@ async fn agent_hooks_uninstall(agent: String) -> CmdResult<agent_hooks::HookStat
 #[tauri::command]
 async fn agent_limits() -> CmdResult<Vec<agent_hooks::AgentLimit>> {
     blocking(agent_hooks::agent_limits).await
+}
+
+/// The title and last prompt of an agent conversation, from its own transcript.
+#[tauri::command]
+async fn agent_session_summary(
+    agent: String,
+    session_id: String,
+) -> CmdResult<Option<agent_sessions::SessionSummary>> {
+    blocking(move || Ok(agent_sessions::summary(&agent, &session_id))).await
 }
 
 #[tauri::command]
@@ -1435,6 +1445,7 @@ pub fn run() {
             agent_hooks_install,
             agent_hooks_uninstall,
             agent_limits,
+            agent_session_summary,
             refresh_codex_quota,
             agent_limits_report,
             opencode_config,

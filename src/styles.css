@@ -834,6 +834,30 @@ kbd {
   color: var(--warn-fg);
 }
 
+.resume-banner {
+  border-bottom: 1px solid var(--border);
+}
+
+.resume-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.resume-title,
+.resume-last {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.resume-meta,
+.resume-last {
+  opacity: 0.75;
+}
+
 /* ------------------------------------------------------------ project rail */
 
 .project-rail {
