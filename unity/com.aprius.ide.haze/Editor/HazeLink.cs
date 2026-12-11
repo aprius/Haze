@@ -10,6 +10,7 @@ using System.Text;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using System.Threading;
+using Unity.CodeEditor;
 using UnityEditor;
 using UnityEditor.Compilation;
 using UnityEngine;
@@ -33,6 +34,13 @@ namespace Haze.Ide.Editor
     ///
     /// The port is kept across domain reloads, so Haze reconnects to the same
     /// address after every script compilation.
+    ///
+    /// Unity's CoreCLR Editor (6.8, Unity 7) reloads only the assemblies that
+    /// changed: this one may stay loaded across a compilation, its statics
+    /// and event handlers kept, or be unloaded on its own. So Start can run
+    /// again at any time (handlers are added once), the link starts again
+    /// after any reload, and every thread and socket stops before the
+    /// assembly unloads (a live thread would keep it from unloading).
     /// </summary>
     static class HazeLink
     {
@@ -45,6 +53,9 @@ namespace Haze.Ide.Editor
 
         static TcpListener s_Listener;
         static Client s_Client;
+        /// <summary>Connections that have not said hello yet: closed on Stop, or their threads would outlive it.</summary>
+        static readonly HashSet<TcpClient> s_Handshakes = new HashSet<TcpClient>();
+        static bool s_Hooked;
         static string s_Token;
         /// <summary>Lines from Haze and Console messages from any thread, handled on the main thread.</summary>
         static readonly ConcurrentQueue<string> s_Commands = new ConcurrentQueue<string>();
@@ -85,17 +96,100 @@ namespace Haze.Ide.Editor
             s_LastCompile = SessionState.GetString(k_CompileKey, "");
             if (s_LastCompile == "") s_LastCompile = null;
             WriteInstance(port);
-            new Thread(Accept) { IsBackground = true, Name = "Haze link" }.Start();
+            var listener = s_Listener;
+            new Thread(() => Accept(listener)) { IsBackground = true, Name = "Haze link" }.Start();
+            Hook();
+        }
 
+        /// <summary>
+        /// Unity's events, once per load of this assembly: Start runs again
+        /// after a reload that kept it loaded, and must not add them twice.
+        /// </summary>
+        static void Hook()
+        {
+            if (s_Hooked) return;
+            s_Hooked = true;
             AssemblyReloadEvents.beforeAssemblyReload += Stop;
+            AssemblyReloadEvents.afterAssemblyReload += AfterReload;
             EditorApplication.quitting += Quit;
             EditorApplication.update += Update;
             EditorApplication.playModeStateChanged += OnPlayModeChanged;
-            EditorApplication.pauseStateChanged += _ => SendState();
+            EditorApplication.pauseStateChanged += OnPauseChanged;
             CompilationPipeline.compilationStarted += OnCompilationStarted;
             CompilationPipeline.assemblyCompilationFinished += OnAssemblyCompiled;
             CompilationPipeline.compilationFinished += OnCompilationFinished;
-            Application.logMessageReceivedThreaded += (message, stack, type) => s_Logs.Enqueue((message, stack, type));
+            Application.logMessageReceivedThreaded += OnLog;
+            OnUnloading(typeof(HazeLink).Assembly, Unhook);
+        }
+
+        /// <summary>
+        /// After any reload, this assembly reloaded with it or not: what
+        /// HazeCodeEditor's static constructor does after a full domain reload
+        /// (sync the projects, listen), which a partial reload that kept this
+        /// assembly skips. Both may run: Start and the queued Sync happen once.
+        /// </summary>
+        static void AfterReload()
+        {
+            if (!Discovery.IsHaze(CodeEditor.CurrentEditorInstallation)) return;
+            EditorApplication.delayCall -= ProjectGeneration.Sync;
+            EditorApplication.delayCall += ProjectGeneration.Sync;
+            Start();
+        }
+
+        /// <summary>This assembly is unloading on its own (CoreCLR): stop, and leave no handler pointing into it.</summary>
+        static void Unhook()
+        {
+            Stop();
+            if (!s_Hooked) return;
+            s_Hooked = false;
+            AssemblyReloadEvents.beforeAssemblyReload -= Stop;
+            AssemblyReloadEvents.afterAssemblyReload -= AfterReload;
+            EditorApplication.quitting -= Quit;
+            EditorApplication.update -= Update;
+            EditorApplication.playModeStateChanged -= OnPlayModeChanged;
+            EditorApplication.pauseStateChanged -= OnPauseChanged;
+            CompilationPipeline.compilationStarted -= OnCompilationStarted;
+            CompilationPipeline.assemblyCompilationFinished -= OnAssemblyCompiled;
+            CompilationPipeline.compilationFinished -= OnCompilationFinished;
+            Application.logMessageReceivedThreaded -= OnLog;
+        }
+
+        static void OnPauseChanged(PauseState _) => SendState();
+
+        static void OnLog(string message, string stack, LogType type) => s_Logs.Enqueue((message, stack, type));
+
+        /// <summary>
+        /// Calls `action` when `assembly`'s AssemblyLoadContext unloads
+        /// (Unity's CoreCLR Editor). Not part of .NET Standard 2.1, so found by
+        /// reflection; under Mono there is no such context and
+        /// beforeAssemblyReload is the only warning.
+        /// </summary>
+        internal static void OnUnloading(System.Reflection.Assembly assembly, Action action)
+        {
+            try
+            {
+                var alc = Type.GetType("System.Runtime.Loader.AssemblyLoadContext, System.Runtime.Loader", false)
+                          ?? Type.GetType("System.Runtime.Loader.AssemblyLoadContext", false);
+                var context = alc?.GetMethod("GetLoadContext", BindingFlags.Public | BindingFlags.Static)?.Invoke(null, new object[] { assembly });
+                var unloading = alc?.GetEvent("Unloading");
+                // Only a collectible context ever unloads; the default one would keep the handler for nothing.
+                var collectible = alc?.GetProperty("IsCollectible")?.GetValue(context) as bool?;
+                if (context == null || unloading == null || collectible != true) return;
+                var handler = Delegate.CreateDelegate(unloading.EventHandlerType, new UnloadingHandler(action), nameof(UnloadingHandler.Invoke));
+                unloading.AddEventHandler(context, handler);
+            }
+            catch (Exception)
+            {
+                // No AssemblyLoadContext here (Mono): the domain reload events cover it.
+            }
+        }
+
+        class UnloadingHandler
+        {
+            readonly Action m_Action;
+            public UnloadingHandler(Action action) => m_Action = action;
+            // Action<AssemblyLoadContext>, its parameter typed object: bound contravariantly.
+            public void Invoke(object _) => m_Action();
         }
 
         /// <summary>The previous port when it is still free, else any.</summary>
@@ -137,6 +231,12 @@ namespace Haze.Ide.Editor
             try { s_Listener?.Stop(); } catch (SocketException) { }
             s_Listener = null;
             Interlocked.Exchange(ref s_Client, null)?.Close();
+            lock (s_Handshakes)
+            {
+                foreach (var tcp in s_Handshakes)
+                    try { tcp.Close(); } catch (Exception) { }
+                s_Handshakes.Clear();
+            }
         }
 
         static void Quit()
@@ -145,9 +245,8 @@ namespace Haze.Ide.Editor
             try { File.Delete(InstancePath); } catch (IOException) { }
         }
 
-        static void Accept()
+        static void Accept(TcpListener listener)
         {
-            var listener = s_Listener;
             while (true)
             {
                 TcpClient tcp;
@@ -159,11 +258,21 @@ namespace Haze.Ide.Editor
                 {
                     return; // stopped
                 }
-                new Thread(() => Serve(tcp)) { IsBackground = true, Name = "Haze link client" }.Start();
+                lock (s_Handshakes)
+                {
+                    // Stopped while this connection came in.
+                    if (s_Listener != listener)
+                    {
+                        tcp.Close();
+                        return;
+                    }
+                    s_Handshakes.Add(tcp);
+                }
+                new Thread(() => Serve(tcp, listener)) { IsBackground = true, Name = "Haze link client" }.Start();
             }
         }
 
-        static void Serve(TcpClient tcp)
+        static void Serve(TcpClient tcp, TcpListener listener)
         {
             Client client = null;
             try
@@ -178,7 +287,12 @@ namespace Haze.Ide.Editor
                     return;
                 }
                 client = new Client(tcp);
-                Interlocked.Exchange(ref s_Client, client)?.Close();
+                lock (s_Handshakes)
+                {
+                    // Stopped during the handshake: Stop closed the socket, or will not see this client.
+                    if (!s_Handshakes.Remove(tcp) || s_Listener != listener) return;
+                    Interlocked.Exchange(ref s_Client, client)?.Close();
+                }
                 s_Commands.Enqueue("{\"t\":\"connected\"}");
                 string line;
                 while ((line = reader.ReadLine()) != null)
@@ -190,6 +304,7 @@ namespace Haze.Ide.Editor
             }
             finally
             {
+                lock (s_Handshakes) s_Handshakes.Remove(tcp);
                 if (client != null)
                 {
                     Interlocked.CompareExchange(ref s_Client, null, client);

@@ -18,11 +18,39 @@ namespace Haze.Ide.Editor
         /// <summary>A run Haze started is in progress: kept across the domain reloads of Play Mode tests.</summary>
         const string k_Active = "Haze.Tests.Active";
 
+        /// <summary>The callbacks registered with the Test Framework by this load of the assembly.</summary>
+        static Callbacks s_Callbacks;
+
         static HazeTests()
         {
             HazeLink.RunTests = Run;
             // Registered again after every domain reload, which Play Mode tests cause mid-run.
-            ScriptableObject.CreateInstance<TestRunnerApi>().RegisterCallbacks(new Callbacks());
+            Register();
+            // Unity's CoreCLR Editor reloads only what changed: the Test Framework may
+            // reload (and forget its callbacks) while this assembly stays loaded.
+            AssemblyReloadEvents.afterAssemblyReload += Register;
+            // Or this assembly unloads alone: the Test Framework must not keep it alive.
+            HazeLink.OnUnloading(typeof(HazeTests).Assembly, () =>
+            {
+                AssemblyReloadEvents.afterAssemblyReload -= Register;
+                Unregister();
+            });
+        }
+
+        /// <summary>Registers the callbacks once: those of an earlier call are taken off first.</summary>
+        static void Register()
+        {
+            HazeLink.RunTests = Run;
+            Unregister();
+            s_Callbacks = new Callbacks();
+            ScriptableObject.CreateInstance<TestRunnerApi>().RegisterCallbacks(s_Callbacks);
+        }
+
+        static void Unregister()
+        {
+            if (s_Callbacks == null) return;
+            ScriptableObject.CreateInstance<TestRunnerApi>().UnregisterCallbacks(s_Callbacks);
+            s_Callbacks = null;
         }
 
         static void Run(string pattern)

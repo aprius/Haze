@@ -5,6 +5,7 @@ using System.Linq;
 using System.Security;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using UnityEditor;
 using UnityEditor.Compilation;
 using UnityEngine;
@@ -123,7 +124,7 @@ namespace Haze.Ide.Editor
             x.AppendLine("  </PropertyGroup>");
             x.AppendLine("  <Import Project=\"Sdk.props\" Sdk=\"Microsoft.NET.Sdk\" />");
             x.AppendLine("  <PropertyGroup>");
-            x.AppendLine("    <TargetFramework>netstandard2.1</TargetFramework>");
+            x.AppendLine($"    <TargetFramework>{Esc(TargetFramework(a))}</TargetFramework>");
             x.AppendLine($"    <AssemblyName>{Esc(a.name)}</AssemblyName>");
             x.AppendLine($"    <RootNamespace>{Esc(a.rootNamespace)}</RootNamespace>");
             x.AppendLine($"    <LangVersion>{Esc(langVersion)}</LangVersion>");
@@ -187,6 +188,46 @@ namespace Haze.Ide.Editor
             x.AppendLine("  <Import Project=\"Sdk.targets\" Sdk=\"Microsoft.NET.Sdk\" />");
             x.AppendLine("</Project>");
             return x.ToString();
+        }
+
+        // ".../packs/Microsoft.NETCore.App.Ref/10.0.0/ref/net10.0/System.Runtime.dll"
+        static readonly Regex k_NetRef = new Regex(@"[\\/]ref[\\/]net(?<v>\d+\.\d+)(?:[\\/]|$)", RegexOptions.IgnoreCase);
+        // A modern .NET compatibility level, should Unity name one so: "NET_10", "NET_10_0".
+        static readonly Regex k_NetLevel = new Regex(@"^NET_(?<major>\d+)(?:_(?<minor>\d+))?$");
+
+        /// <summary>
+        /// The target framework Unity compiles the assembly against: a modern
+        /// .NET ("net10.0") when its system references come from a .NET
+        /// reference pack (Unity's CoreCLR), else netstandard2.1, which
+        /// serves Mono's .NET Standard and .NET Framework profiles alike (the
+        /// references are listed one by one, NoStdLib), and needs no
+        /// .NET Framework targeting pack, which macOS and Linux lack.
+        /// </summary>
+        internal static string TargetFramework(Assembly a)
+        {
+            var level = a.compilerOptions.ApiCompatibilityLevel;
+            var system = CompilationPipeline.GetSystemAssemblyDirectories(level) ?? new string[0];
+            var runtime = a.compiledAssemblyReferences.Where(r =>
+            {
+                var name = Path.GetFileName(r);
+                return name.Equals("System.Runtime.dll", StringComparison.OrdinalIgnoreCase)
+                       || name.Equals("System.Private.CoreLib.dll", StringComparison.OrdinalIgnoreCase);
+            });
+            return TargetFramework(level.ToString(), system.Concat(runtime));
+        }
+
+        internal static string TargetFramework(string level, IEnumerable<string> systemPaths)
+        {
+            foreach (var path in systemPaths)
+            {
+                var m = k_NetRef.Match(path ?? "");
+                if (m.Success && int.TryParse(m.Groups["v"].Value.Split('.')[0], out var major) && major >= 5)
+                    return "net" + m.Groups["v"].Value;
+            }
+            var n = k_NetLevel.Match(level ?? "");
+            if (n.Success && int.Parse(n.Groups["major"].Value) >= 5)
+                return $"net{n.Groups["major"].Value}.{(n.Groups["minor"].Success ? n.Groups["minor"].Value : "0")}";
+            return "netstandard2.1";
         }
 
         static ResponseFileData ParseResponseFile(string path, ScriptCompilerOptions options, Dictionary<string, ResponseFileData> cache)

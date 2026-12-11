@@ -24,6 +24,7 @@ namespace Haze.Ide.Editor
             // file Unity reports to SyncIfNeeded. Unchanged files are not rewritten.
             if (Discovery.IsHaze(CodeEditor.CurrentEditorInstallation) && !Application.isBatchMode && !AssetDatabase.IsAssetImportWorkerProcess())
             {
+                EditorApplication.delayCall -= ProjectGeneration.Sync;
                 EditorApplication.delayCall += ProjectGeneration.Sync;
                 HazeLink.Start();
             }
@@ -110,7 +111,10 @@ namespace Haze.Ide.Editor
             if (!Discovery.IsHaze(editorInstallationPath)) return;
             HazeLink.Start();
             if (!Application.isBatchMode && !AssetDatabase.IsAssetImportWorkerProcess())
+            {
+                EditorApplication.delayCall -= ProjectGeneration.Sync;
                 EditorApplication.delayCall += ProjectGeneration.Sync;
+            }
         }
 
         public bool OpenProject(string filePath = "", int line = -1, int column = -1)
