@@ -175,7 +175,9 @@ namespace Haze.Ide.Editor
                 // Only a collectible context ever unloads; the default one would keep the handler for nothing.
                 var collectible = alc?.GetProperty("IsCollectible")?.GetValue(context) as bool?;
                 if (context == null || unloading == null || collectible != true) return;
-                var handler = Delegate.CreateDelegate(unloading.EventHandlerType, new UnloadingHandler(action), nameof(UnloadingHandler.Invoke));
+                // The MethodInfo overload: binding by name wants the exact parameter type, AssemblyLoadContext.
+                var invoke = typeof(UnloadingHandler).GetMethod(nameof(UnloadingHandler.Invoke));
+                var handler = Delegate.CreateDelegate(unloading.EventHandlerType, new UnloadingHandler(action), invoke);
                 unloading.AddEventHandler(context, handler);
             }
             catch (Exception)
@@ -189,7 +191,12 @@ namespace Haze.Ide.Editor
             readonly Action m_Action;
             public UnloadingHandler(Action action) => m_Action = action;
             // Action<AssemblyLoadContext>, its parameter typed object: bound contravariantly.
-            public void Invoke(object _) => m_Action();
+            public void Invoke(object _)
+            {
+                // Never throw into Unity's unload: it may run off the main thread, where Unity's API refuses calls.
+                try { m_Action(); }
+                catch (Exception) { }
+            }
         }
 
         /// <summary>The previous port when it is still free, else any.</summary>
