@@ -111,7 +111,7 @@ export interface AgentStatus {
   at: number;
   /** Checks its hooks ran when the turn ended (`haze report`); absent from an older host. */
   checks?: AgentCheck[];
-  /** The agent's own conversation id (Claude Code, Codex), used to resume it; absent otherwise. */
+  /** The agent's own conversation id (Claude Code, Codex, Command Code), used to resume it; absent otherwise. */
   sessionId?: string | null;
 }
 
@@ -620,7 +620,7 @@ export interface Checkpoint {
 }
 
 /** A project and/or file to open, from the command line (see cli_open.rs). */
-export type HookAgent = "claude" | "codex" | "gemini" | "antigravity" | "opencode" | "deepcode";
+export type HookAgent = "claude" | "codex" | "gemini" | "antigravity" | "opencode" | "deepcode" | "commandcode";
 
 export type LimitAgent = "claude" | "codex" | "antigravity";
 

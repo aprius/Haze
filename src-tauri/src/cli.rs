@@ -2,7 +2,7 @@
 //! another agent, through the PTY host's socket:
 //!
 //! ```text
-//! haze agent <claude|codex|gemini|agy|opencode|deepcode|…> [--worktree <branch>] [--prompt <text> | <text>…]
+//! haze agent <claude|codex|gemini|agy|opencode|deepcode|commandcode|…> [--worktree <branch>] [--prompt <text> | <text>…]
 //! haze run [--worktree <branch>] [--] <command…>
 //! haze list [--json]
 //! haze send <id> <text…>
@@ -33,7 +33,7 @@ const COMMANDS: &[&str] = &[
 
 const USAGE: &str = "Usage:
   haze <folder> [<file>] [--line N] [--column N]   open a project or file
-  haze agent <name> [options] [<prompt>…]          start claude, codex, gemini, opencode, deepcode… in a new terminal
+  haze agent <name> [options] [<prompt>…]          start claude, codex, gemini, opencode, deepcode, commandcode… in a new terminal
   haze run [options] [--] <command…>               run a command in a new terminal
       options: --dir <path>  --worktree <branch> [--from <ref>]  --title <text>  --prompt <text>  --no-ui
   haze list [--json]                               terminals with their agent state
@@ -676,6 +676,12 @@ mod tests {
         assert_eq!(
             agent_command("deepcode", Some("go")),
             s(&["deepcode", "-p", "go"])
+        );
+        // Command Code takes its first prompt as an argument and stays open
+        // (`-p` would answer once and exit).
+        assert_eq!(
+            agent_command("commandcode", Some("go")),
+            s(&["commandcode", "go"])
         );
         assert_eq!(agent_command("claude", Some("")), s(&["claude"]));
     }

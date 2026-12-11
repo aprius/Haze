@@ -1,4 +1,5 @@
-//! AI agent hooks. Claude Code, Codex, Gemini CLI, Antigravity and OpenCode call
+//! AI agent hooks. Claude Code, Codex, Gemini CLI, Antigravity, OpenCode and
+//! Command Code call
 //! `haze --agent-hook <agent> …` (installed into their user config on
 //! request); the hook reports the agent's state for the terminal it runs in
 //! (`HAZE_TERMINAL_ID`) to the PTY host, which keeps it with the session and
@@ -66,6 +67,11 @@ const GEMINI_EVENTS: &[&str] = &[
 /// Antigravity CLI hooks (`~/.gemini/config/hooks.json`). Its tool hook has no
 /// permission event, so tabs show working / done but never waiting.
 const ANTIGRAVITY_EVENTS: &[&str] = &["SessionStart", "PreInvocation", "PostToolUse", "Stop"];
+
+/// Command Code hooks (`~/.commandcode/settings.json`), laid out and named like
+/// Claude Code's. It has no prompt or permission event: tabs turn working at
+/// the first tool call and never show waiting.
+const COMMANDCODE_EVENTS: &[&str] = &["SessionStart", "PreToolUse", "PostToolUse", "Stop"];
 
 /// Name of Haze's entry in Antigravity's `hooks.json`.
 const ANTIGRAVITY_ENTRY: &str = "haze";
@@ -297,7 +303,7 @@ fn try_run_hook(args: &[String]) -> Result<()> {
                 "antigravity" => antigravity_state(&event, &payload),
                 _ => claude_state(&payload),
             };
-            // Claude Code and Codex name their conversation in every payload.
+            // Claude Code, Codex and Command Code name their conversation in every payload.
             let session_id = payload
                 .get("session_id")
                 .and_then(|v| v.as_str())
@@ -307,7 +313,7 @@ fn try_run_hook(args: &[String]) -> Result<()> {
                 None => return Ok(()),
                 Some(None) => None,
                 Some(Some((state, message))) => Some(AgentStatus {
-                    session_id: matches!(agent, "claude" | "codex")
+                    session_id: matches!(agent, "claude" | "codex" | "commandcode")
                         .then_some(session_id)
                         .flatten(),
                     ..status(agent, state, message)
@@ -384,6 +390,7 @@ fn checkpoint_turn(dir: &Path, agent: &str, prompt: Option<&str>) -> Result<()> 
         "codex" => "Codex",
         "gemini" => "Gemini CLI",
         "antigravity" => "Antigravity",
+        "commandcode" => "Command Code",
         other => other,
     };
     crate::git_ops::auto_checkpoint(&root, &checkpoint_label(name, prompt), AUTO_CHECKPOINTS)?;
@@ -468,6 +475,10 @@ fn antigravity_cli_settings_path() -> Result<PathBuf> {
     Ok(home()?.join(".gemini").join("antigravity-cli").join("settings.json"))
 }
 
+fn commandcode_settings_path() -> Result<PathBuf> {
+    Ok(home()?.join(".commandcode").join("settings.json"))
+}
+
 fn deepcode_settings_path() -> Result<PathBuf> {
     Ok(home()?.join(".deepcode").join("settings.json"))
 }
@@ -495,13 +506,13 @@ fn event_command(exe: &str, agent: &str, event: &str) -> String {
 }
 
 /// Where an agent's hooks go and what they run. Claude Code, Codex
-/// (`hooks.json`) and Gemini CLI (`settings.json`) share one layout:
+/// (`hooks.json`), Gemini CLI and Command Code (`settings.json`) share one layout:
 /// `{"hooks": {"<Event>": [{"hooks": [{"type": "command", "command": …}]}]}}`.
 struct HookFile {
     path: PathBuf,
     events: &'static [&'static str],
     command: Box<dyn Fn(&str) -> String>,
-    /// In the agent's unit (seconds for Claude and Codex, milliseconds for Gemini).
+    /// In the agent's unit (seconds for Claude, Codex and Command Code, milliseconds for Gemini).
     timeout: u64,
 }
 
@@ -525,6 +536,12 @@ fn hook_file(agent: &str, exe: &str) -> Result<HookFile> {
             events: GEMINI_EVENTS,
             command: Box::new(move |e| event_command(&exe, "gemini", e)),
             timeout: 10_000,
+        },
+        "commandcode" => HookFile {
+            path: commandcode_settings_path()?,
+            events: COMMANDCODE_EVENTS,
+            command: Box::new(move |e| event_command(&exe, "commandcode", e)),
+            timeout: 10,
         },
         other => bail!("unknown agent {other}"),
     })
@@ -946,7 +963,7 @@ fn uninstall_deepcode_in(settings: &mut serde_json::Value, me: &str) -> bool {
 pub fn status_of(agent: &str) -> Result<HookStatus> {
     let me = exe()?;
     match agent {
-        "claude" | "gemini" => {
+        "claude" | "gemini" | "commandcode" => {
             let file = hook_file(agent, &me)?;
             let (installed, complete) = hooks_state(&read_json(&file.path)?, &file);
             Ok(HookStatus {
@@ -1034,7 +1051,7 @@ pub fn status_of(agent: &str) -> Result<HookStatus> {
 pub fn install(agent: &str) -> Result<HookStatus> {
     let me = exe()?;
     match agent {
-        "claude" | "codex" | "gemini" => {
+        "claude" | "codex" | "gemini" | "commandcode" => {
             let file = hook_file(agent, &me)?;
             let mut settings = read_json(&file.path)?;
             install_hooks_in(&mut settings, file.events, &*file.command, file.timeout);
@@ -1111,7 +1128,7 @@ pub fn install(agent: &str) -> Result<HookStatus> {
 pub fn uninstall(agent: &str) -> Result<HookStatus> {
     let me = exe()?;
     match agent {
-        "claude" | "codex" | "gemini" => {
+        "claude" | "codex" | "gemini" | "commandcode" => {
             let file = hook_file(agent, &me)?;
             if file.path.exists() {
                 let mut settings = read_json(&file.path)?;
@@ -2034,6 +2051,36 @@ mod tests {
         assert_eq!(hooks_state(&s, &other), (true, false));
         strip_hooks(&mut s);
         assert!(s["hooks"].as_object().unwrap().is_empty());
+    }
+
+    #[test]
+    fn command_code_hooks_use_claude_layout_and_events() {
+        let file = HookFile {
+            path: PathBuf::new(),
+            events: COMMANDCODE_EVENTS,
+            command: Box::new(|e| event_command("/x/haze", "commandcode", e)),
+            timeout: 10,
+        };
+        let mut s = json!({ "model": "deepseek/deepseek-v4.1-flash", "hooks": {
+            "Stop": [{ "hooks": [{ "type": "command", "command": "say done" }] }]
+        } });
+        install_hooks_in(&mut s, file.events, &*file.command, file.timeout);
+        assert_eq!(s["model"], "deepseek/deepseek-v4.1-flash");
+        // The user's own Stop hook is kept beside Haze's.
+        assert_eq!(s["hooks"]["Stop"][0]["hooks"][0]["command"], "say done");
+        assert_eq!(
+            s["hooks"]["Stop"][1]["hooks"][0]["command"],
+            "\"/x/haze\" --agent-hook commandcode Stop"
+        );
+        assert_eq!(hooks_state(&s, &file), (true, true));
+        strip_hooks(&mut s);
+        assert_eq!(s["hooks"]["Stop"].as_array().unwrap().len(), 1);
+        // Its payloads are Claude Code's, named by `hook_event_name`.
+        let st = |e: &str| claude_state(&json!({ "hook_event_name": e })).map(|s| s.map(|(st, _)| st));
+        assert_eq!(st("SessionStart"), Some(Some("idle")));
+        assert_eq!(st("PreToolUse"), Some(Some("working")));
+        assert_eq!(st("PostToolUse"), Some(Some("working")));
+        assert_eq!(st("Stop"), Some(Some("done")));
     }
 
     #[test]

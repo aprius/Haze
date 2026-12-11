@@ -211,6 +211,8 @@ fn notification(text: &str) -> Signal {
         ("opencode", "opencode"),
         ("deepcode", "deepcode"),
         ("deep code", "deepcode"),
+        ("commandcode", "commandcode"),
+        ("command code", "commandcode"),
     ]
     .into_iter()
     .find(|(name, _)| lower.contains(name))
@@ -270,6 +272,18 @@ mod tests {
             match notification(text) {
                 Signal::Notification { agent, .. } => {
                     assert_eq!(agent.as_deref(), Some("deepcode"), "{text}")
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn names_command_code_in_notifications() {
+        for text in ["Command Code: task completed", "commandcode needs your input"] {
+            match notification(text) {
+                Signal::Notification { agent, .. } => {
+                    assert_eq!(agent.as_deref(), Some("commandcode"), "{text}")
                 }
                 other => panic!("{other:?}"),
             }

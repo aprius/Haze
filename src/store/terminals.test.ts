@@ -108,9 +108,10 @@ describe("resume banner wording", () => {
 });
 
 describe("resumeCommand", () => {
-  it("resumes Claude Code and Codex by conversation id", () => {
+  it("resumes Claude Code, Codex and Command Code by conversation id", () => {
     expect(resumeCommand("claude", "9f1c-22ab")).toBe("claude --resume 9f1c-22ab");
     expect(resumeCommand("codex", "019a_b")).toBe("codex resume 019a_b");
+    expect(resumeCommand("commandcode", "2e0ddb84-086e")).toBe("commandcode --resume 2e0ddb84-086e");
   });
 
   it("refuses other agents and ids that are not plain", () => {

@@ -107,6 +107,11 @@ const AGENTS: { id: HookAgent; name: string; what: string }[] = [
     name: "Deep Code",
     what: "Sets `notify` in ~/.deepcode/settings.json (your other settings are kept) to report finished and failed turns. Deep Code has no working or waiting hooks.",
   },
+  {
+    id: "commandcode",
+    name: "Command Code",
+    what: "Adds hooks to ~/.commandcode/settings.json (your other settings and hooks are kept) for working / done. Command Code has no prompt or permission hook, so tabs turn working at the first tool call and never show waiting for you.",
+  },
 ];
 
 function AgentRow({ id, name, what }: (typeof AGENTS)[number]) {
