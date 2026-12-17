@@ -17,6 +17,7 @@ import { matches, shortcutLabel } from "../lib/keymap";
 import { forgetNavPaths } from "../lib/navHistory";
 import { buildRows, isUnityProject, resolveView, type Row } from "../lib/treeRows";
 import { confirmAction, openMenu, prompt, toast, type MenuItem } from "./Overlays";
+import { csharpMenu } from "./RunBar";
 import { showAssetUsages } from "./UsagesPopup";
 import { assetGuid, guidUsages } from "../lib/unity/guidNav";
 import { unityRootFor } from "../lib/unity/scripts";
@@ -340,6 +341,8 @@ export function FileTree({ project }: { project: Project }) {
       { separator: true },
       { label: "Reveal in File Manager", action: () => void revealItemInDir(entry.path).catch((e) => toast(errorMessage(e), "error")) },
       { label: "Reload from Disk", action: () => afterChange() },
+      // A Unity project has no root row: Assets stands for it.
+      ...(isRoot || (unity && entry.path === join(project.path, "Assets")) ? csharpMenu(project) : []),
     ];
   };
 

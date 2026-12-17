@@ -283,6 +283,8 @@ export interface LaunchProfile {
 export interface DotnetProject {
   path: string;
   name: string;
+  /** Listed in one of the solutions. */
+  inSolution: boolean;
   isTest: boolean;
   runnable: boolean;
   launchProfiles: LaunchProfile[];

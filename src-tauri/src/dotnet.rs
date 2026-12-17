@@ -31,6 +31,8 @@ pub struct LaunchProfile {
 pub struct DotnetProject {
     pub path: String,
     pub name: String,
+    /// Listed in one of the solutions.
+    pub in_solution: bool,
     pub is_test: bool,
     /// An app (`OutputType` Exe/WinExe, or a Web/Worker SDK project) rather than a library.
     pub runnable: bool,
@@ -126,7 +128,7 @@ fn launch_profiles(project: &Path) -> Vec<LaunchProfile> {
         .collect()
 }
 
-fn describe(project: &Path) -> DotnetProject {
+fn describe(project: &Path, in_solution: bool) -> DotnetProject {
     let text = std::fs::read_to_string(project).unwrap_or_default();
     DotnetProject {
         path: project.to_string_lossy().into_owned(),
@@ -134,6 +136,7 @@ fn describe(project: &Path) -> DotnetProject {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_default(),
+        in_solution,
         is_test: text.contains("Microsoft.NET.Test.Sdk") || text.contains("<IsTestProject>true"),
         runnable: text.contains("<OutputType>Exe")
             || text.contains("<OutputType>WinExe")
@@ -228,6 +231,7 @@ pub fn info(root: &Path) -> DotnetInfo {
         .iter()
         .flat_map(|s| solution_projects(s))
         .collect();
+    let in_solution = projects.len();
     for p in loose_projects {
         if !projects.contains(&p) {
             projects.push(p);
@@ -244,7 +248,11 @@ pub fn info(root: &Path) -> DotnetInfo {
             .iter()
             .map(|s| s.to_string_lossy().into_owned())
             .collect(),
-        projects: projects.iter().map(|p| describe(p)).collect(),
+        projects: projects
+            .iter()
+            .enumerate()
+            .map(|(i, p)| describe(p, i < in_solution))
+            .collect(),
     }
 }
 
@@ -474,6 +482,7 @@ mod tests {
                 .as_deref(),
             Some("http://localhost:5000")
         );
+        assert!(info.projects[0].in_solution && !info.projects[1].in_solution);
         assert!(info.projects[1].is_test);
         assert!(info.projects[0].runnable && !info.projects[1].runnable);
     }

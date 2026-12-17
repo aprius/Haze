@@ -26,7 +26,7 @@ import { refreshRepo } from "./store/git";
 import { runConfig, runConfigs, TitleBar } from "./components/RunBar";
 import { TerminalPanel, toggleTerminal } from "./components/TerminalPanel";
 import { UsagesPopup } from "./components/UsagesPopup";
-import { notifyFileChanges, startCsharp, stopCsharp } from "./lib/lsp/csharp";
+import { csharpProjectsChanged, notifyFileChanges, startCsharp, stopCsharp } from "./lib/lsp/csharp";
 import { invalidateTextNav } from "./lib/textNav";
 import { loadDotnetInfo, useDotnet } from "./store/dotnet";
 import { buildProject, startUnityLink, stopUnityLink, unityFilesChanged, useUnity } from "./store/unity";
@@ -415,7 +415,9 @@ export default function App() {
       invalidateTextNav(change.root);
       if (started.has(project.id) && (change.overflow || change.files.some((f) => /\.(csproj|fsproj|sln|slnx)$|launchSettings\.json$/i.test(f)))) {
         void loadDotnetInfo(project.id, project.path).then((info) => {
-          if (info && info.projects.length) void startCsharp(project.id, project.path);
+          if (!info?.projects.length) return;
+          csharpProjectsChanged(project.id);
+          void startCsharp(project.id, project.path);
         });
       }
     });

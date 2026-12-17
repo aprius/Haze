@@ -21,6 +21,7 @@ import { useWorkspace, type BottomTab, type Project } from "../store/workspace";
 import { activeTabOf, openPaths } from "../lib/editorLayout";
 import { closeTabsWithPrompt, PathCrumbs, useCursor } from "./EditorArea";
 import { confirmAction, copyText, openMenu } from "./Overlays";
+import { csharpMenu } from "./RunBar";
 import { disposeView, toggleTerminal } from "./TerminalPanel";
 import { shortcutLabel } from "../lib/keymap";
 import { setSplitDragging } from "../lib/splitDrag";
@@ -160,6 +161,7 @@ export function ProjectRail() {
               { separator: true },
               { label: "Copy Path", action: () => void copyText(p.path) },
               { label: "Reveal in File Manager", action: () => void revealItemInDir(p.path) },
+              ...csharpMenu(p),
               { separator: true },
               { label: "Close Project", action: () => void closeProject(p) },
             ]);

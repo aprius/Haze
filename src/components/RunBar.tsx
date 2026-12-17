@@ -11,7 +11,7 @@ import { cancelBuild, defaultBuildTarget, loadDotnetInfo, useDotnet, type Csharp
 import { buildProject, unityCommand, useUnity } from "../store/unity";
 import { closeTerminal, newTerminal, useTerminals } from "../store/terminals";
 import { useWorkspace, type Project } from "../store/workspace";
-import { confirmAction } from "./Overlays";
+import { confirmAction, type MenuItem } from "./Overlays";
 import { isMac, isWindows, shortcutLabel } from "../lib/keymap";
 import { useZoom } from "../lib/zoom";
 
@@ -124,6 +124,24 @@ function restartWhereNeeded(): void {
     const status = csharp[p.id];
     if (p.open && status && (status.state === "missing" || status.state === "stopped" || status.state === "error" || status.kind === "csharp-ls")) void restartCsharp(p.id, p.path);
   }
+}
+
+/** The project menus' "Reload C# Server": loads the solution again (none for a project without C#). */
+export function csharpMenu(project: Project): MenuItem[] {
+  const { info, csharp } = useDotnet.getState();
+  if (!info[project.id]?.projects.length) return [];
+  return [
+    {
+      label: "Reload C# Server",
+      // Not attached yet: there is nothing to stop.
+      disabled: csharp[project.id]?.state === "starting",
+      action: () =>
+        void loadDotnetInfo(project.id, project.path).then(() => {
+          // Not when closed meanwhile: nothing would stop the server.
+          if (useWorkspace.getState().projects.some((p) => p.id === project.id && p.open)) void restartCsharp(project.id, project.path);
+        }),
+    },
+  ];
 }
 
 /** Installs Roslyn's language server, then starts C# again, now with Roslyn. */

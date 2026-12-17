@@ -38,6 +38,7 @@ import { unityMessage } from "../unity/messages";
 import { assetUsagesFor, onUnityCodeChanged, unityBaseFor, unityGenerateActive, unityRootFor } from "../unity/scripts";
 import { fixtureName, isTestHead, testPattern, typeName } from "../unity/tests";
 import { bumpVisionGeneration, setVisionRefresh, visionAnswer, type VisionAnswer } from "./visionCache";
+import { projectChanges, solutionProjects } from "./projects";
 import { isImportFix, pragmaSuppression, PULLED_KINDS, referencesMissing, ruleId, shownByBuild, toMarker, touches, unitySuppressed, withSeverity, type LspDiagnostic } from "./diagnostics";
 
 // What Roslyn reloads on: sources, project files and restore output. Other
@@ -60,6 +61,8 @@ interface ServerCapabilities {
 const LIVE = "csharp";
 /** Pause after typing before diagnostics are asked again. */
 const PULL_DELAY = 300;
+/** How long a project must be gone from the solution before the server starts again without it. */
+const PROJECT_GONE_DELAY = 3000;
 
 interface Pulled {
   /** Per kind of diagnostics: the server's result id and items, kept when it answers "unchanged". */
@@ -92,6 +95,9 @@ export class CsharpSession {
   private brokenReported = false;
   /** Set when Roslyn found no project to load in the root, shown as the status. */
   private noProjects?: string;
+  /** Projects Roslyn loaded, or was asked to. */
+  private loadedProjects = new Set<string>();
+  private goneTimer?: ReturnType<typeof setTimeout>;
   /** Scripts checked against Unity's generated projects (unity_csproj.rs). */
   private projectChecked = new Set<string>();
   /** Server semantic tokens in Haze's legend (none when the server has none). */
@@ -175,6 +181,8 @@ export class CsharpSession {
     if (this.caps.diagnosticProvider && !this.diagnosticKinds.length) this.diagnosticKinds = [this.caps.diagnosticProvider.identifier ?? ""];
     const legend = this.caps.semanticTokensProvider?.legend;
     if (legend) this.semanticTokens = semanticTranslator(legend);
+    // Roslyn reads the solution now.
+    this.loadedProjects = new Set(solutionProjects(useDotnet.getState().info[this.projectId]));
     await this.client.notify("initialized", {});
     this.usable = true;
     // Usage counts can be asked now (until the projects load, those from before stay).
@@ -213,7 +221,7 @@ export class CsharpSession {
       this.pullAll();
       return null;
     });
-    c.onNotification("workspace/projectInitializationComplete", () => this.markReady());
+    c.onNotification("workspace/projectInitializationComplete", () => (this.ready ? this.projectsLoaded() : this.markReady()));
     c.onNotification("$/progress", (p) => {
       const { token, value: v } = p as { token: string | number; value?: { kind?: string; title?: string; message?: string } };
       if (v?.kind === "begin") this.progress.set(token, v.title ?? "");
@@ -270,11 +278,38 @@ export class CsharpSession {
     this.ready = true;
     setCsharpStatus(this.projectId, { state: "ready", kind: this.kind, message: this.noProjects ?? message });
     this.readyWaiters.splice(0).forEach((r) => r());
+    this.projectsLoaded();
+  }
+
+  /** The projects loaded, or ones added since (followSolution): what was answered before may be wrong. */
+  private projectsLoaded() {
     // Counts from before the projects loaded were partial.
     bumpVisionGeneration();
     semanticTokensChanged.fire();
     refreshCodeVision();
     this.pullAll();
+  }
+
+  /** Follows the solution since Roslyn read it: loads the projects added, starts again when one is gone (see projects.ts). */
+  followSolution(): void {
+    if (this.kind !== "roslyn" || !this.usable || !this.client.alive) return;
+    const now = solutionProjects(useDotnet.getState().info[this.projectId]);
+    const { added, removed } = projectChanges(this.loadedProjects, now);
+    // A file being rewritten is missing for a moment: only once things have settled.
+    clearTimeout(this.goneTimer);
+    if (removed.length) {
+      this.goneTimer = setTimeout(() => {
+        if (sessions.get(this.projectId) === this) void restartCsharp(this.projectId, this.root);
+      }, PROJECT_GONE_DELAY);
+      return;
+    }
+    if (!added.length) return;
+    this.loadedProjects = new Set(now);
+    if (this.noProjects) {
+      this.noProjects = undefined;
+      if (this.ready) setCsharpStatus(this.projectId, { state: "ready", kind: this.kind });
+    }
+    void this.client.notify("project/open", { projects: added.map(pathToUri) });
   }
 
   /** Waits for the projects to load, at most `ms`: a project that never loads must not block queries. */
@@ -485,6 +520,7 @@ export class CsharpSession {
 
   async stop(): Promise<void> {
     this.disposed = true;
+    clearTimeout(this.goneTimer);
     this.synced.forEach((d) => d.dispose());
     this.synced.clear();
     this.clearDiagnostics();
@@ -585,6 +621,11 @@ export async function stopCsharp(projectId: string): Promise<void> {
 export async function restartCsharp(projectId: string, root: string): Promise<void> {
   await stopCsharp(projectId);
   await startCsharp(projectId, root);
+}
+
+/** The project's .NET projects were listed again (a solution or project file changed). */
+export function csharpProjectsChanged(projectId: string): void {
+  sessions.get(projectId)?.followSolution();
 }
 
 export function notifyFileChanges(change: FsChange): void {
