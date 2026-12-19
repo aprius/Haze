@@ -2,7 +2,7 @@
   "name": "haze",
   "private": true,
   "license": "MIT",
-  "version": "1.0.54",
+  "version": "1.0.55",
   "type": "module",
   "scripts": {
     "dev": "vite",
