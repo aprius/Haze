@@ -91,6 +91,8 @@ enum Settled {
     Expired,
     /// The hook went away (the agent was interrupted, or its timeout hit).
     Gone,
+    /// It could not be sent anywhere.
+    Undelivered,
 }
 
 impl Settled {
@@ -110,6 +112,7 @@ impl Settled {
             Settled::HandBack => "↩️ You are back: answer in the terminal".into(),
             Settled::Expired => format!("⌛ No answer in {} min: asking in the terminal", wait.as_secs() / 60),
             Settled::Gone => "⏹ Closed in the terminal".into(),
+            Settled::Undelivered => "⚠️ Could not reach the phone: asked in the terminal".into(),
         }
     }
 }
@@ -130,7 +133,8 @@ pub enum Action {
 }
 
 pub trait Channel: Send + Sync {
-    fn post(&self, item: &Item);
+    /// Whether it went (or is on its way) to a phone.
+    fn post(&self, item: &Item) -> bool;
     /// The item was settled (`item.outcome`).
     fn settle(&self, item: &Item);
 }
@@ -158,7 +162,8 @@ pub struct Bridge {
     pty: Mutex<Option<Arc<PtyClient>>>,
     snapshots: Mutex<HashMap<String, mpsc::Sender<String>>>,
     channels: Mutex<Vec<Arc<dyn Channel>>>,
-    last_error: Mutex<Option<String>>,
+    /// Shared with the channels, which report failed sends here.
+    last_error: Arc<Mutex<Option<String>>>,
     next_id: AtomicU64,
 }
 
@@ -186,7 +191,7 @@ pub fn run() -> Result<()> {
         next_id: AtomicU64::new(now_ms()),
     });
     if !config.telegram.token.is_empty() {
-        let tg = Arc::new(TelegramChannel::new(&config));
+        let tg = Arc::new(TelegramChannel::new(&config, bridge.last_error.clone()));
         bridge.channels.lock().push(tg.clone());
         let bridge = bridge.clone();
         thread::spawn(move || tg.poll(bridge));
@@ -331,7 +336,8 @@ impl Bridge {
         }
     }
 
-    fn post(&self, item: &Item) {
+    /// Whether any channel took it.
+    fn post(&self, item: &Item) -> bool {
         {
             let mut recent = self.recent.lock();
             recent.push_back(item.clone());
@@ -340,9 +346,11 @@ impl Bridge {
             }
         }
         let channels = self.channels.lock().clone();
+        let mut sent = false;
         for c in channels {
-            c.post(item);
+            sent |= c.post(item);
         }
+        sent
     }
 
     fn recent_item(&self, id: &str) -> Option<Item> {
@@ -428,7 +436,11 @@ impl Bridge {
             item.id.clone(),
             Approval { item: item.clone(), tx: tx.clone(), origin },
         );
-        self.post(&item);
+        if !self.post(&item) {
+            // Nobody would see it: the terminal asks at once.
+            self.settle(&item.id, Settled::Undelivered);
+            return None;
+        }
         // The hook going away ends the wait (its agent was interrupted, or
         // killed it at its timeout).
         {
@@ -533,6 +545,9 @@ impl Bridge {
             }
             Action::Away(on) => {
                 self.set_away(on);
+                if !on {
+                    self.hand_back(false);
+                }
                 Ok(if on { "Away".into() } else { "Back".into() })
             }
         }
@@ -581,19 +596,28 @@ impl Bridge {
                 }
                 Err(e) => self.error(e),
             }
-            if !self.back(&self.config()) {
+            // Also ends a said "away" once you are back (see `origin`).
+            let _ = self.origin();
+            let config = self.config();
+            if !self.back(&config) {
                 continue;
             }
-            let idle_ones: Vec<String> = self
-                .approvals
-                .lock()
-                .iter()
-                .filter(|(_, a)| a.origin == Origin::Idle)
-                .map(|(id, _)| id.clone())
-                .collect();
-            for id in idle_ones {
-                self.settle(&id, Settled::HandBack);
-            }
+            self.hand_back(config.away);
+        }
+    }
+
+    /// Requests asked because you were away go back to the terminal (those
+    /// asked because you said so, once you no longer do).
+    fn hand_back(&self, still_said: bool) {
+        let ids: Vec<String> = self
+            .approvals
+            .lock()
+            .iter()
+            .filter(|(_, a)| a.origin == Origin::Idle || (a.origin == Origin::Said && !still_said))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            self.settle(&id, Settled::HandBack);
         }
     }
 
@@ -807,6 +831,8 @@ enum ReplyTo {
 struct TelegramChannel {
     api: Api,
     chat: Mutex<Option<i64>>,
+    /// The bridge's last error, for a failed send.
+    error: Arc<Mutex<Option<String>>>,
     /// Approval id → its message, to show the outcome on it.
     messages: Mutex<HashMap<String, i64>>,
     replies: Mutex<VecDeque<(i64, ReplyTo)>>,
@@ -883,10 +909,11 @@ const HELP: &str = "Haze sends you what agents need while you are away from the 
 /away – send everything here now\n/back – I'm at the computer\n/status – what Haze sees\n/list – agents in Haze terminals";
 
 impl TelegramChannel {
-    fn new(config: &Config) -> Self {
+    fn new(config: &Config, error: Arc<Mutex<Option<String>>>) -> Self {
         Self {
             api: Api::new(&config.telegram.token),
             chat: Mutex::new(config.telegram.chat_id),
+            error,
             messages: Default::default(),
             replies: Default::default(),
         }
@@ -920,8 +947,11 @@ impl TelegramChannel {
         loop {
             match self.api.get_updates(offset, telegram::POLL_SECS) {
                 Ok(updates) => {
+                    // Reachable again: the polling error is over.
+                    if failures > 0 {
+                        *bridge.last_error.lock() = None;
+                    }
                     failures = 0;
-                    *bridge.last_error.lock() = None;
                     for u in updates {
                         offset = offset.max(u.update_id + 1);
                         self.handle(&bridge, u);
@@ -1077,15 +1107,27 @@ fn status_text(bridge: &Bridge) -> String {
 }
 
 impl Channel for TelegramChannel {
-    fn post(&self, item: &Item) {
-        let Some(chat) = *self.chat.lock() else { return };
+    fn post(&self, item: &Item) -> bool {
+        let Some(chat) = *self.chat.lock() else { return false };
         let (text, rows) = render(item);
-        if let Ok(m) = self.api.send(chat, &text, &rows, None) {
-            if item.terminal.is_some() && item.kind != Kind::Approval {
-                self.remember_reply(m, ReplyTo::Item(item.id.clone()));
+        // Once more after a moment: a network hiccup should not lose it.
+        let sent = self.api.send(chat, &text, &rows, None).or_else(|_| {
+            thread::sleep(Duration::from_secs(2));
+            self.api.send(chat, &text, &rows, None)
+        });
+        match sent {
+            Ok(m) => {
+                if item.terminal.is_some() && item.kind != Kind::Approval {
+                    self.remember_reply(m, ReplyTo::Item(item.id.clone()));
+                }
+                if item.kind == Kind::Approval {
+                    self.messages.lock().insert(item.id.clone(), m);
+                }
+                true
             }
-            if item.kind == Kind::Approval {
-                self.messages.lock().insert(item.id.clone(), m);
+            Err(e) => {
+                *self.error.lock() = Some(format!("Telegram: {e}"));
+                false
             }
         }
     }

@@ -38,7 +38,12 @@ pub struct Web {
     failed_pairs: Mutex<u32>,
     /// Device id → when its last-seen time was saved.
     seen: Mutex<HashMap<String, u64>>,
+    /// When a device last asked for the state: the app is open on it.
+    polled: Mutex<Option<std::time::Instant>>,
 }
+
+/// The app asks every few seconds while it is on screen.
+const OPEN_WITHIN: Duration = Duration::from_secs(30);
 
 /// Starts serving; the web channel then gets every item.
 pub fn start(bridge: Arc<Bridge>, port: u16) -> Result<Arc<Web>> {
@@ -58,6 +63,7 @@ pub fn start(bridge: Arc<Bridge>, port: u16) -> Result<Arc<Web>> {
             .into(),
         failed_pairs: Mutex::new(0),
         seen: Default::default(),
+        polled: Mutex::new(None),
     });
     let me = web.clone();
     thread::spawn(move || {
@@ -180,14 +186,20 @@ impl Web {
         };
         self.saw(&device);
         let (status, reply) = match (method, path.as_str()) {
-            (Method::Get, "/api/state") => (200, self.state()),
+            (Method::Get, "/api/state") => {
+                *self.polled.lock() = Some(std::time::Instant::now());
+                (200, self.state())
+            }
             (Method::Post, "/api/act") => self.act(&body),
             (Method::Post, "/api/subscribe") => self.subscribe(&device, &body),
             (Method::Get, "/api/screen") => self.screen(req.url()),
-            (Method::Post, "/api/unpair") => {
-                let _ = super::update(|c| c.web.devices.retain(|d| d.id != device.id));
-                (200, json!({}))
-            }
+            (Method::Post, "/api/unpair") => match super::update(|c| c.web.devices.retain(|d| d.id != device.id)) {
+                Ok(c) => {
+                    self.bridge.reload_config(c);
+                    (200, json!({}))
+                }
+                Err(e) => (500, json!({"error": e.to_string()})),
+            },
             _ => (404, json!({"error": "not found"})),
         };
         json_reply(req, status, reply)
@@ -406,12 +418,21 @@ impl Web {
 
 impl Channel for Web {
     /// In the background: push services can be slow, and Telegram should not wait.
-    fn post(&self, item: &Item) {
+    /// Taken when a device gets notifications (whether the push arrives is
+    /// known later) or has the app open, which lists it.
+    fn post(&self, item: &Item) -> bool {
+        let config = self.bridge.config();
+        let push = config.web.devices.iter().any(|d| d.push.is_some()) && !config.web.vapid_private.is_empty();
+        let open = self.polled.lock().is_some_and(|t| t.elapsed() < OPEN_WITHIN);
+        if !push && !open {
+            return false;
+        }
         let payload = Web::notification(item).to_string();
         let urgent = item.kind != Kind::Done;
         let bridge = self.bridge.clone();
         let agent = self.push.clone();
         thread::spawn(move || push_all(&bridge, &agent, &payload, urgent));
+        true
     }
 
     /// The app shows outcomes from `/api/state`; a push for each would wake

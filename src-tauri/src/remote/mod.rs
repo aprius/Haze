@@ -242,7 +242,19 @@ pub fn save(config: &Config) -> Result<()> {
     Ok(())
 }
 
+/// Reads, changes and writes the settings while holding a lock: Haze and the
+/// bridge both write them (pairing, presence, settings).
 pub fn update(f: impl FnOnce(&mut Config)) -> Result<Config> {
+    let path = config_path()?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("json.lock"))?;
+    lock.lock()?;
     let mut config = load()?;
     f(&mut config);
     save(&config)?;
