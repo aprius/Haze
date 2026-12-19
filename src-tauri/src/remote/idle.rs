@@ -2,10 +2,27 @@
 //! at the computer. `None` where the system does not say (Linux without
 //! `xprintidle`): then only "away" said by you counts.
 
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// How long since the last keyboard or mouse input. Asked often (each check
+/// of whether you are away, each look from the phone), and on macOS and
+/// Linux it runs a program: a fresh answer is reused for a moment.
+pub fn idle() -> Option<Duration> {
+    static LAST: Mutex<Option<(Instant, Option<Duration>)>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((at, idle)) = *last {
+        if at.elapsed() < Duration::from_millis(500) {
+            return idle.map(|d| d + at.elapsed());
+        }
+    }
+    let idle = measure();
+    *last = Some((Instant::now(), idle));
+    idle
+}
 
 #[cfg(target_os = "macos")]
-pub fn idle() -> Option<Duration> {
+fn measure() -> Option<Duration> {
     // IOHIDSystem's HIDIdleTime, in nanoseconds.
     let out = std::process::Command::new("/usr/sbin/ioreg")
         .args(["-c", "IOHIDSystem", "-d", "4", "-r", "-k", "HIDIdleTime"])
@@ -22,7 +39,7 @@ fn parse_ioreg(text: &str) -> Option<Duration> {
 }
 
 #[cfg(windows)]
-pub fn idle() -> Option<Duration> {
+fn measure() -> Option<Duration> {
     use windows_sys::Win32::System::SystemInformation::GetTickCount;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     let mut info = LASTINPUTINFO {
@@ -38,7 +55,7 @@ pub fn idle() -> Option<Duration> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-pub fn idle() -> Option<Duration> {
+fn measure() -> Option<Duration> {
     let out = std::process::Command::new("xprintidle").output().ok()?;
     if !out.status.success() {
         return None;

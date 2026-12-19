@@ -173,6 +173,7 @@ pub struct Bridge {
     pty: Mutex<Option<Arc<PtyClient>>>,
     /// Terminal → who waits for its snapshot.
     snapshots: Mutex<HashMap<String, mpsc::Sender<Snapshot>>>,
+    looking: Mutex<()>,
     channels: Mutex<Vec<Arc<dyn Channel>>>,
     /// Shared with the channels, which report failed sends here.
     last_error: Arc<Mutex<Option<String>>>,
@@ -199,6 +200,7 @@ pub fn run() -> Result<()> {
         sessions: Default::default(),
         pty: Default::default(),
         snapshots: Default::default(),
+        looking: Mutex::new(()),
         channels: Default::default(),
         last_error: Default::default(),
         next_id: AtomicU64::new(now_ms()),
@@ -708,6 +710,13 @@ impl Bridge {
         let Some(now) = now else { return };
         let was = prev.as_ref().map(|p| p.state.as_str());
         let checking = now.checks.iter().any(|c| c.state == "running");
+        if was == Some("waiting") && now.state != "waiting" {
+            self.close_notices(&terminal);
+        }
+        if now.state == "working" {
+            // A question it showed is answered: a later wait is about something else.
+            self.notes.lock().remove(&terminal);
+        }
         match now.state.as_str() {
             "waiting" if was != Some("waiting") => {
                 thread::sleep(WAITING_SETTLE);
@@ -737,51 +746,71 @@ impl Bridge {
         }
     }
 
-    /// The end of a terminal's output as plain text.
     /// Once the agent has redrawn for a key (an arrow moves its selection),
     /// what its notices show is the screen now, so the phone sees the effect.
     fn after_keys(&self, terminal: &str) {
         if !self.config().details {
             return;
         }
-        let showing: Vec<Item> = self
-            .recent
-            .lock()
-            .iter()
-            .filter(|i| i.kind == Kind::Waiting && i.terminal.as_deref() == Some(terminal) && i.outcome.is_none())
-            .cloned()
-            .collect();
-        if showing.is_empty() {
+        // Only the notice still open for it (older ones are answered).
+        let Some(mut item) = self.open_notice(terminal) else { return };
+        // As soon as it has redrawn: look again in a moment, then less often
+        // (each look copies the terminal's output), for a second at most.
+        let started = Instant::now();
+        let mut screen = None;
+        for wait in [60, 80, 120, 160, 240, 320, 400] {
+            thread::sleep(Duration::from_millis(wait));
+            screen = self.screen(terminal, 30);
+            if screen != item.screen || started.elapsed() > Duration::from_millis(1200) {
+                break;
+            }
+        }
+        if screen.is_none() || screen == item.screen {
             return;
         }
-        // As soon as it has redrawn: look again every moment, for a second at most.
-        let before = showing.iter().find_map(|i| i.screen.clone());
-        let started = Instant::now();
-        let screen = loop {
-            thread::sleep(Duration::from_millis(80));
-            let now = self.screen(terminal, 30);
-            if now != before || started.elapsed() > Duration::from_millis(1200) {
-                break now;
-            }
-        };
-        let Some(screen) = screen else { return };
+        item.screen = screen;
+        if let Some(i) = self.recent.lock().iter_mut().find(|i| i.id == item.id) {
+            i.screen = item.screen.clone();
+        }
         let channels = self.channels.lock().clone();
-        for mut item in showing {
-            if item.screen.as_deref() == Some(screen.as_str()) {
-                continue;
-            }
-            item.screen = Some(screen.clone());
-            if let Some(i) = self.recent.lock().iter_mut().find(|i| i.id == item.id) {
-                i.screen = item.screen.clone();
-            }
+        for c in &channels {
+            c.update(&item);
+        }
+    }
+
+    /// The latest "needs you" notice for a terminal, if not yet answered.
+    fn open_notice(&self, terminal: &str) -> Option<Item> {
+        let recent = self.recent.lock();
+        let last = recent.iter().rev().find(|i| i.terminal.as_deref() == Some(terminal))?;
+        (last.kind == Kind::Waiting && last.outcome.is_none()).then(|| last.clone())
+    }
+
+    /// The agent went on (answered here or at the computer): its notices
+    /// lose their buttons, which would now type into a working agent.
+    fn close_notices(&self, terminal: &str) {
+        let closed: Vec<Item> = self
+            .recent
+            .lock()
+            .iter_mut()
+            .filter(|i| i.kind == Kind::Waiting && i.terminal.as_deref() == Some(terminal) && i.outcome.is_none())
+            .map(|i| {
+                i.outcome = Some("✔️ Answered".into());
+                i.clone()
+            })
+            .collect();
+        let channels = self.channels.lock().clone();
+        for item in &closed {
             for c in &channels {
-                c.update(&item);
+                c.update(item);
             }
         }
     }
 
     pub(super) fn screen(&self, terminal: &str, lines: usize) -> Option<String> {
         let pty = self.pty.lock().clone()?;
+        // One at a time: a second look at the same terminal would take the
+        // first one's snapshot (and the phone and Telegram may look together).
+        let _one = self.looking.lock();
         let (tx, rx) = mpsc::channel();
         self.snapshots.lock().insert(terminal.into(), tx);
         pty.notify(Request::Attach { id: terminal.into() }).ok()?;
@@ -1245,7 +1274,12 @@ impl Channel for TelegramChannel {
 
     fn update(&self, item: &Item) {
         let Some(chat) = *self.chat.lock() else { return };
-        let Some(message) = self.messages.lock().get(&item.id).copied() else { return };
+        let message = if item.outcome.is_some() {
+            self.messages.lock().remove(&item.id)
+        } else {
+            self.messages.lock().get(&item.id).copied()
+        };
+        let Some(message) = message else { return };
         let (text, rows) = render(item);
         // Unchanged text is refused by Telegram: nothing to do then.
         let _ = self.api.edit(chat, message, &text, &rows);

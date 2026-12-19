@@ -275,19 +275,27 @@ impl Web {
     fn state(&self) -> Value {
         let config = self.bridge.config();
         let status = self.bridge.status();
+        let mut latest = std::collections::HashSet::new();
         let items: Vec<Value> = self
             .bridge
             .recent_items()
             .into_iter()
             .rev()
             .take(40)
-            .map(|i| {
+            .map(|mut i| {
                 let pending = i.kind == Kind::Approval && i.outcome.is_none() && self.bridge.is_pending(&i.id);
+                // Only a terminal's latest notice offers keys or a reply.
+                let latest = i.terminal.clone().is_some_and(|t| latest.insert(t));
+                let state = || i.terminal.as_deref().and_then(|t| self.bridge.agent_state(t));
                 let live = match i.kind {
                     Kind::Approval => pending,
-                    Kind::Waiting => i.terminal.as_deref().is_some_and(|t| self.bridge.agent_state(t).as_deref() == Some("waiting")),
-                    Kind::Done => i.terminal.as_deref().is_some_and(|t| self.bridge.agent_state(t).is_some()),
+                    Kind::Waiting => latest && i.outcome.is_none() && state().as_deref() == Some("waiting"),
+                    Kind::Done => latest && state().is_some(),
                 };
+                // The app shows a screen only while it is live: no need to send the rest.
+                if !live {
+                    i.screen = None;
+                }
                 let mut v = serde_json::to_value(&i).unwrap_or_default();
                 v["agentName"] = agent_name(&i.agent).into();
                 v["pending"] = pending.into();
@@ -315,7 +323,6 @@ impl Web {
             "active": status.active,
             "away": config.away,
             "when": config.when,
-            "idleSecs": status.idle_secs,
             "details": config.details,
             "vapidKey": config.web.vapid_public,
             "version": status.version,
