@@ -7,6 +7,12 @@ let token = localStorage.getItem(TOKEN);
 let last = "";
 let timer = 0;
 const open = new Set(); // terminals whose screen is shown
+const screens = new Map(); // terminal → its last screen, shown while a newer one loads
+let touched = 0; // when the user last scrolled or touched: no redraw under their finger
+for (const ev of ["touchstart", "touchmove", "scroll", "wheel"]) {
+  addEventListener(ev, () => (touched = Date.now()), { passive: true, capture: true });
+}
+addEventListener("touchend", () => (touched = Date.now()), { passive: true, capture: true });
 
 // The service worker reads the token from IndexedDB (it has no localStorage).
 function idb(write) {
@@ -112,9 +118,9 @@ function itemCard(i, keys) {
     { class: `card ${i.kind}${i.pending ? " pending" : ""}${i.live ? "" : " done"}`, id: "item-" + i.id },
     el("div", { class: "title" }, TITLES[i.kind](i)),
     el("div", { class: "muted" }, [i.place, time(i.at)].filter(Boolean).join(" · ")),
-    i.message && el("div", { class: "muted" }, i.message),
-    i.detail && el("pre", {}, i.detail),
-    i.screen && i.live && el("pre", {}, i.screen),
+    i.message && el("div", { class: i.kind === "waiting" ? "question" : "muted" }, i.message),
+    i.detail && el("pre", { "data-key": i.id + ":detail" }, i.detail),
+    i.screen && i.live && el("pre", { "data-key": i.id + ":screen", "data-tail": "" }, i.screen),
   );
   if (i.outcome) card.append(el("div", { class: "outcome" }, i.outcome));
   if (i.kind === "approval" && i.pending) {
@@ -128,8 +134,22 @@ function itemCard(i, keys) {
       replyBox("Deny with a reason…", (text, b) => act({ action: "deny", id: i.id, message: text }, b)),
     );
   } else if (i.kind === "waiting" && i.live) {
+    // A question's options as named buttons (key n picks option n), then the keys to move and confirm.
+    const choices = (i.choices || []).slice(0, 9);
+    if (choices.length) {
+      card.append(
+        el(
+          "div",
+          { class: "choices" },
+          choices.map((label, n) =>
+            el("button", { class: "choice", onclick: (e) => act({ action: "keys", id: i.id, key: String(n + 1) }, e.currentTarget) }, `${n + 1} · ${label}`),
+          ),
+        ),
+      );
+    }
+    const rest = choices.length ? keys.filter((k) => !/^\d$/.test(k.name)) : keys;
     card.append(
-      keyRow(keys, (key, b) => act({ action: "keys", id: i.id, key }, b)),
+      keyRow(rest, (key, b) => act({ action: "keys", id: i.id, key }, b)),
       replyBox("Type into the terminal…", (text, b) => act({ action: "text", id: i.id, text }, b)),
     );
   } else if (i.kind === "done" && i.live && i.terminal) {
@@ -139,14 +159,26 @@ function itemCard(i, keys) {
 }
 
 function agentCard(a, keys, details) {
-  const screen = el("pre", { class: open.has(a.terminal) ? "" : "hidden" }, "…");
+  const screen = el(
+    "pre",
+    { class: open.has(a.terminal) ? "" : "hidden", "data-key": "terminal:" + a.terminal, "data-tail": "" },
+    screens.get(a.terminal) || "…",
+  );
   const toggle = el("button", {}, open.has(a.terminal) ? "Hide Terminal" : "Show Terminal");
   const loadScreen = async () => {
+    let text;
     try {
-      screen.textContent = (await api("/api/screen?terminal=" + encodeURIComponent(a.terminal))).screen || "(empty)";
+      text = (await api("/api/screen?terminal=" + encodeURIComponent(a.terminal))).screen || "(empty)";
     } catch (e) {
-      screen.textContent = e.message;
+      text = e.message;
     }
+    // This card may have been redrawn meanwhile: fill the one on screen.
+    const shown = document.querySelector(`pre[data-key="terminal:${CSS.escape(a.terminal)}"]`) || screen;
+    if (text === shown.textContent) return;
+    const atEnd = shown.scrollTop + shown.clientHeight >= shown.scrollHeight - 4;
+    screens.set(a.terminal, text);
+    shown.textContent = text;
+    if (atEnd) shown.scrollTop = shown.scrollHeight;
   };
   toggle.addEventListener("click", () => {
     if (open.has(a.terminal)) open.delete(a.terminal);
@@ -173,7 +205,7 @@ function typing() {
   return a && a.tagName === "INPUT" && a.value !== "";
 }
 
-async function refresh() {
+async function refresh(poll) {
   if (!token) return;
   let s;
   try {
@@ -184,8 +216,32 @@ async function refresh() {
   }
   const text = JSON.stringify(s);
   if (text === last || typing()) return;
+  // The regular check waits while you scroll: it tries again next round.
+  if (poll && Date.now() - touched < 1500 && last !== "") return;
   last = text;
-  render(s);
+  keepingScroll(() => render(s));
+}
+
+/// Redraws without moving: the page and each box keep where they were
+/// scrolled (a terminal box new to the page starts at its end, like a terminal).
+function keepingScroll(draw) {
+  const y = scrollY;
+  const boxes = new Map();
+  for (const pre of document.querySelectorAll("pre[data-key]")) {
+    const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 4;
+    boxes.set(pre.dataset.key, { top: pre.scrollTop, left: pre.scrollLeft, atEnd });
+  }
+  draw();
+  for (const pre of document.querySelectorAll("pre[data-key]")) {
+    const was = boxes.get(pre.dataset.key);
+    if (was && !was.atEnd) {
+      pre.scrollTop = was.top;
+      pre.scrollLeft = was.left;
+    } else if (was || pre.hasAttribute("data-tail")) {
+      pre.scrollTop = pre.scrollHeight;
+    }
+  }
+  scrollTo(0, y);
 }
 
 function render(s) {
@@ -301,7 +357,7 @@ function show() {
   if (token) {
     last = "";
     void refresh();
-    timer = setInterval(() => document.visibilityState === "visible" && void refresh(), 2500);
+    timer = setInterval(() => document.visibilityState === "visible" && void refresh(true), 2500);
   } else {
     const code = location.hash.match(/pair=([\w-]+)/);
     if (code) $("pair-code").value = code[1];

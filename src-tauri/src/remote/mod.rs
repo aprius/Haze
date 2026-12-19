@@ -276,6 +276,15 @@ pub enum BridgeRequest {
         input: serde_json::Value,
         cwd: Option<String>,
     },
+    /// From a hook: what a question or plan the agent shows asks (answered
+    /// with keys, so the phone can show it). Not answered.
+    Note {
+        agent: String,
+        terminal: String,
+        tool: String,
+        #[serde(default)]
+        input: serde_json::Value,
+    },
     Status,
     Quit,
     /// From the Haze window: whether it is in front. The connection stays
@@ -439,7 +448,21 @@ pub fn ask(agent: &str, payload: &serde_json::Value, terminal: Option<&str>) -> 
         return None;
     }
     let tool = payload.get("tool_name").and_then(|t| t.as_str()).unwrap_or("").to_string();
-    if tool.is_empty() || decided_in_terminal(&tool) {
+    if tool.is_empty() {
+        return None;
+    }
+    if decided_in_terminal(&tool) {
+        // Answered in the terminal (with keys from the phone): the phone only
+        // needs to know what it asks.
+        if let (Some(terminal), Ok(stream)) = (terminal, connect_or_spawn()) {
+            let note = BridgeRequest::Note {
+                agent: agent.to_string(),
+                terminal: terminal.to_string(),
+                tool,
+                input: payload.get("tool_input").cloned().unwrap_or(serde_json::Value::Null),
+            };
+            let _ = exchange(stream, &note);
+        }
         return None;
     }
     let req = BridgeRequest::Ask {

@@ -23,7 +23,7 @@ use parking_lot::Mutex;
 use serde::Serialize;
 
 use super::telegram::{self, Api, Row};
-use super::text::{agent_name, cut, describe_input, escape, place, screen_tail};
+use super::text::{agent_name, cut, describe_input, describe_question, escape, place, render_screen, screen_tail};
 use super::{idle, BridgeReply, BridgeRequest, BridgeStatus, Config, Decision, Presence, When};
 use crate::pty::client::PtyClient;
 use crate::pty::now_ms;
@@ -61,6 +61,10 @@ pub struct Item {
     pub message: Option<String>,
     /// The end of the terminal; only with details on.
     pub screen: Option<String>,
+    /// Labels of the numbered choices on screen (a question's options): key
+    /// `n` picks choice `n`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<String>,
     pub error: bool,
     pub at: u64,
     /// Set once settled ("✅ Allowed", …).
@@ -137,6 +141,8 @@ pub trait Channel: Send + Sync {
     fn post(&self, item: &Item) -> bool;
     /// The item was settled (`item.outcome`).
     fn settle(&self, item: &Item);
+    /// What it shows changed (the terminal's screen after a key).
+    fn update(&self, _item: &Item) {}
 }
 
 struct Approval {
@@ -144,6 +150,9 @@ struct Approval {
     tx: mpsc::Sender<Settled>,
     origin: Origin,
 }
+
+/// A terminal's output, and its size as (cols, rows).
+type Snapshot = (String, Option<(u16, u16)>);
 
 /// Whether the Haze window is in front, as Haze last said.
 struct Front {
@@ -157,10 +166,13 @@ pub struct Bridge {
     config: Mutex<Config>,
     front: Mutex<Front>,
     approvals: Mutex<HashMap<String, Approval>>,
+    /// Terminal → the question or plan its agent just showed (tool, input).
+    notes: Mutex<HashMap<String, (String, serde_json::Value, Instant)>>,
     recent: Mutex<VecDeque<Item>>,
     sessions: Mutex<HashMap<String, SessionInfo>>,
     pty: Mutex<Option<Arc<PtyClient>>>,
-    snapshots: Mutex<HashMap<String, mpsc::Sender<String>>>,
+    /// Terminal → who waits for its snapshot.
+    snapshots: Mutex<HashMap<String, mpsc::Sender<Snapshot>>>,
     channels: Mutex<Vec<Arc<dyn Channel>>>,
     /// Shared with the channels, which report failed sends here.
     last_error: Arc<Mutex<Option<String>>>,
@@ -182,6 +194,7 @@ pub fn run() -> Result<()> {
         // Until Haze says otherwise: not in front (it may not be running).
         front: Mutex::new(Front { active: false, since: Instant::now() }),
         approvals: Default::default(),
+        notes: Default::default(),
         recent: Default::default(),
         sessions: Default::default(),
         pty: Default::default(),
@@ -390,6 +403,10 @@ impl Bridge {
                 self.set_front(false);
                 return;
             }
+            Ok(BridgeRequest::Note { terminal, tool, input, .. }) => {
+                self.notes.lock().insert(terminal, (tool, input, Instant::now()));
+                BridgeReply::Ok
+            }
             Ok(BridgeRequest::Status) => BridgeReply::Status { status: self.status() },
             Ok(BridgeRequest::Quit) => {
                 let _ = answer(&conn, &BridgeReply::Ok);
@@ -427,6 +444,7 @@ impl Bridge {
             terminal,
             message: None,
             screen: None,
+            choices: Vec::new(),
             error: false,
             at: now_ms(),
             outcome: None,
@@ -521,6 +539,7 @@ impl Bridge {
             Action::Keys(id, keys) => {
                 let terminal = self.terminal_of(&id)?;
                 self.write(&terminal, &keys)?;
+                self.after_keys(&terminal);
                 Ok("Sent".into())
             }
             Action::Text(id, text) => {
@@ -534,6 +553,7 @@ impl Bridge {
             Action::KeysTo(terminal, keys) => {
                 self.agent_terminal(&terminal)?;
                 self.write(&terminal, &keys)?;
+                self.after_keys(&terminal);
                 Ok("Sent".into())
             }
             Action::TextTo(terminal, text) => {
@@ -655,9 +675,9 @@ impl Bridge {
                 *self.pty.lock() = None;
                 self.sessions.lock().clear();
             }
-            Some(Event::Snapshot { id, data, .. }) => {
+            Some(Event::Snapshot { id, data, size }) => {
                 if let Some(tx) = self.snapshots.lock().remove(&id) {
-                    let _ = tx.send(data);
+                    let _ = tx.send((data, size));
                 }
             }
             Some(Event::Exit { id, .. }) => {
@@ -718,32 +738,87 @@ impl Bridge {
     }
 
     /// The end of a terminal's output as plain text.
+    /// Once the agent has redrawn for a key (an arrow moves its selection),
+    /// what its notices show is the screen now, so the phone sees the effect.
+    fn after_keys(&self, terminal: &str) {
+        if !self.config().details {
+            return;
+        }
+        let showing: Vec<Item> = self
+            .recent
+            .lock()
+            .iter()
+            .filter(|i| i.kind == Kind::Waiting && i.terminal.as_deref() == Some(terminal) && i.outcome.is_none())
+            .cloned()
+            .collect();
+        if showing.is_empty() {
+            return;
+        }
+        // As soon as it has redrawn: look again every moment, for a second at most.
+        let before = showing.iter().find_map(|i| i.screen.clone());
+        let started = Instant::now();
+        let screen = loop {
+            thread::sleep(Duration::from_millis(80));
+            let now = self.screen(terminal, 30);
+            if now != before || started.elapsed() > Duration::from_millis(1200) {
+                break now;
+            }
+        };
+        let Some(screen) = screen else { return };
+        let channels = self.channels.lock().clone();
+        for mut item in showing {
+            if item.screen.as_deref() == Some(screen.as_str()) {
+                continue;
+            }
+            item.screen = Some(screen.clone());
+            if let Some(i) = self.recent.lock().iter_mut().find(|i| i.id == item.id) {
+                i.screen = item.screen.clone();
+            }
+            for c in &channels {
+                c.update(&item);
+            }
+        }
+    }
+
     pub(super) fn screen(&self, terminal: &str, lines: usize) -> Option<String> {
         let pty = self.pty.lock().clone()?;
         let (tx, rx) = mpsc::channel();
         self.snapshots.lock().insert(terminal.into(), tx);
         pty.notify(Request::Attach { id: terminal.into() }).ok()?;
-        let data = rx.recv_timeout(Duration::from_secs(5)).ok();
+        let got = rx.recv_timeout(Duration::from_secs(5)).ok();
         let _ = pty.notify(Request::Detach { id: terminal.into() });
         self.snapshots.lock().remove(terminal);
-        let bytes = base64::engine::general_purpose::STANDARD.decode(data?).ok()?;
-        let text = crate::cli::plain_text(&String::from_utf8_lossy(&bytes));
+        let (data, size) = got?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
+        let (cols, rows) = size.unwrap_or((120, 40));
+        let text = render_screen(&bytes, cols, rows);
         Some(screen_tail(&text, lines)).filter(|s| !s.trim().is_empty())
     }
 
     fn tell_waiting(&self, terminal: Option<&str>, agent: String, message: Option<String>) {
         let Some(terminal) = terminal else { return };
         let details = self.config().details;
+        // The question or plan the agent shows, if its hook said so just now.
+        let note = self
+            .notes
+            .lock()
+            .remove(terminal)
+            .filter(|(_, _, at)| at.elapsed() < Duration::from_secs(120));
+        let (question, choices) = match (&note, details) {
+            (Some((tool, input, _)), true) => describe_question(tool, input),
+            _ => (None, Vec::new()),
+        };
         let item = Item {
             id: self.new_id(),
             kind: Kind::Waiting,
             agent,
             terminal: Some(terminal.into()),
             place: self.place_of(Some(terminal), None),
-            tool: None,
+            tool: note.map(|(tool, _, _)| tool),
             detail: None,
-            message,
-            screen: if details { self.screen(terminal, 25) } else { None },
+            message: question.or(message),
+            screen: if details { self.screen(terminal, 30) } else { None },
+            choices,
             error: false,
             at: now_ms(),
             outcome: None,
@@ -780,6 +855,7 @@ impl Bridge {
             detail: None,
             message: Some(message).filter(|m| !m.is_empty()),
             screen: if details { self.screen(terminal, 15) } else { None },
+            choices: Vec::new(),
             error: failed,
             at: now_ms(),
             outcome: None,
@@ -850,6 +926,11 @@ pub const KEYS: &[(&str, &str, &str)] = &[
 ];
 
 pub fn key_bytes(name: &str) -> Option<&'static str> {
+    // Any choice number, beyond the 1-3 shown by default.
+    const DIGITS: [&str; 9] = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
+    if let Some(d) = DIGITS.iter().find(|d| **d == name) {
+        return Some(d);
+    }
     KEYS.iter().find(|(n, _, _)| *n == name).map(|(_, _, b)| *b)
 }
 
@@ -867,14 +948,21 @@ pub fn render(item: &Item) -> (String, Vec<Row>) {
     if !item.place.is_empty() {
         text.push_str(&format!("\n📁 {}", escape(&item.place)));
     }
+    // Telegram takes 4096 characters (counted without the markup): the
+    // question or plan, then the command, then what room is left for the screen.
+    let mut room: usize = 3700;
     if let Some(m) = &item.message {
-        text.push_str(&format!("\n<i>{}</i>", escape(&cut(m, 400))));
+        let m = cut(m, 1500);
+        room = room.saturating_sub(m.chars().count());
+        text.push_str(&format!("\n<i>{}</i>", escape(&m)));
     }
     if let Some(d) = &item.detail {
-        text.push_str(&format!("\n<pre>{}</pre>", escape(&cut(d, 1500))));
+        let d = cut(d, 1500);
+        room = room.saturating_sub(d.chars().count());
+        text.push_str(&format!("\n<pre>{}</pre>", escape(&d)));
     }
-    if let Some(s) = &item.screen {
-        text.push_str(&format!("\n<pre>{}</pre>", escape(&super::text::tail(s, 1800))));
+    if let Some(s) = item.screen.as_ref().filter(|_| room > 200) {
+        text.push_str(&format!("\n<pre>{}</pre>", escape(&super::text::tail(s, room.min(1800)))));
     }
     if let Some(outcome) = &item.outcome {
         text.push_str(&format!("\n\n<b>{}</b>", escape(outcome)));
@@ -888,10 +976,21 @@ pub fn render(item: &Item) -> (String, Vec<Row>) {
         ],
         Kind::Waiting => {
             text.push_str("\n↩️ <i>Reply to this message to type into the terminal.</i>");
-            vec![
-                KEYS[..5].iter().map(|(n, l, _)| (l.to_string(), format!("k:{id}:{n}"))).collect(),
-                KEYS[5..].iter().map(|(n, l, _)| (l.to_string(), format!("k:{id}:{n}"))).collect(),
-            ]
+            let key = |(n, l, _): &(&str, &str, &str)| (l.to_string(), format!("k:{id}:{n}"));
+            if item.choices.is_empty() {
+                vec![KEYS[..5].iter().map(key).collect(), KEYS[5..].iter().map(key).collect()]
+            } else {
+                // One button per choice, named, then the keys to move and confirm.
+                let mut rows: Vec<Row> = item
+                    .choices
+                    .iter()
+                    .take(9)
+                    .enumerate()
+                    .map(|(i, label)| vec![(format!("{} · {}", i + 1, cut(label, 40)), format!("k:{id}:{}", i + 1))])
+                    .collect();
+                rows.push(KEYS[3..].iter().map(key).collect());
+                rows
+            }
         }
         Kind::Done => {
             if item.terminal.is_some() {
@@ -1120,8 +1219,13 @@ impl Channel for TelegramChannel {
                 if item.terminal.is_some() && item.kind != Kind::Approval {
                     self.remember_reply(m, ReplyTo::Item(item.id.clone()));
                 }
-                if item.kind == Kind::Approval {
-                    self.messages.lock().insert(item.id.clone(), m);
+                if matches!(item.kind, Kind::Approval | Kind::Waiting) {
+                    let mut messages = self.messages.lock();
+                    // Old notices stop following the screen; they are not answered.
+                    if messages.len() > 200 {
+                        messages.clear();
+                    }
+                    messages.insert(item.id.clone(), m);
                 }
                 true
             }
@@ -1136,6 +1240,14 @@ impl Channel for TelegramChannel {
         let Some(chat) = *self.chat.lock() else { return };
         let Some(message) = self.messages.lock().remove(&item.id) else { return };
         let (text, rows) = render(item);
+        let _ = self.api.edit(chat, message, &text, &rows);
+    }
+
+    fn update(&self, item: &Item) {
+        let Some(chat) = *self.chat.lock() else { return };
+        let Some(message) = self.messages.lock().get(&item.id).copied() else { return };
+        let (text, rows) = render(item);
+        // Unchanged text is refused by Telegram: nothing to do then.
         let _ = self.api.edit(chat, message, &text, &rows);
     }
 }
@@ -1155,6 +1267,7 @@ mod tests {
             detail: Some("rm -rf build && echo <done>".into()),
             message: None,
             screen: None,
+            choices: Vec::new(),
             error: false,
             at: 0,
             outcome: None,
@@ -1186,6 +1299,29 @@ mod tests {
         assert!(all.contains(&"k:abc:1") && all.contains(&"k:abc:enter") && all.contains(&"k:abc:esc"));
         assert_eq!(key_bytes("esc"), Some("\u{1b}"));
         assert_eq!(key_bytes("rm"), None);
+    }
+
+    #[test]
+    fn choices_become_named_buttons() {
+        let mut it = item(Kind::Waiting);
+        it.choices = vec!["React".into(), "Vue".into()];
+        it.message = Some("Which framework?".into());
+        let (text, rows) = render(&it);
+        assert!(text.contains("<i>Which framework?</i>"));
+        assert_eq!(rows[0], vec![("1 · React".to_string(), "k:abc:1".to_string())]);
+        assert_eq!(rows[1], vec![("2 · Vue".to_string(), "k:abc:2".to_string())]);
+        assert!(rows[2].iter().any(|(_, d)| d == "k:abc:enter"));
+        assert_eq!(key_bytes("7"), Some("7"));
+    }
+
+    #[test]
+    fn long_items_fit_a_telegram_message() {
+        let mut it = item(Kind::Waiting);
+        it.message = Some("q".repeat(5000));
+        it.screen = Some("s\n".repeat(5000));
+        let (text, _) = render(&it);
+        let visible = text.replace("<i>", "").replace("</i>", "").replace("<pre>", "").replace("</pre>", "").replace("<b>", "").replace("</b>", "");
+        assert!(visible.chars().count() < 4096, "{}", visible.chars().count());
     }
 
     #[test]

@@ -90,6 +90,43 @@ pub fn describe_input(tool: &str, input: &Value) -> String {
     }
 }
 
+/// What a question or plan asks, and the labels of its numbered choices
+/// (for `AskUserQuestion`, the first question's options, which its number
+/// keys pick).
+pub fn describe_question(tool: &str, input: &Value) -> (Option<String>, Vec<String>) {
+    match tool {
+        "AskUserQuestion" => {
+            let questions = input.get("questions").and_then(|q| q.as_array()).cloned().unwrap_or_default();
+            let mut text = Vec::new();
+            let mut choices = Vec::new();
+            for (n, q) in questions.iter().enumerate() {
+                let question = q.get("question").and_then(|t| t.as_str()).unwrap_or("").trim();
+                if !question.is_empty() {
+                    text.push(question.to_string());
+                }
+                for (i, o) in q.get("options").and_then(|o| o.as_array()).into_iter().flatten().enumerate() {
+                    let label = o.get("label").and_then(|l| l.as_str()).unwrap_or("").trim();
+                    let desc = o.get("description").and_then(|d| d.as_str()).unwrap_or("").trim();
+                    text.push(if desc.is_empty() {
+                        format!("  {}. {label}", i + 1)
+                    } else {
+                        format!("  {}. {label} — {desc}", i + 1)
+                    });
+                    if n == 0 {
+                        choices.push(label.to_string());
+                    }
+                }
+            }
+            (Some(text.join("\n")).filter(|t| !t.is_empty()), choices)
+        }
+        "ExitPlanMode" => {
+            let plan = input.get("plan").and_then(|p| p.as_str()).unwrap_or("").trim();
+            ((!plan.is_empty()).then(|| format!("Plan:\n{plan}")), Vec::new())
+        }
+        _ => (None, Vec::new()),
+    }
+}
+
 /// "Haze · fix login" from the folder and the tab's title.
 pub fn place(cwd: Option<&str>, title: Option<&str>) -> String {
     let folder = cwd
@@ -103,6 +140,16 @@ pub fn place(cwd: Option<&str>, title: Option<&str>) -> String {
         (None, Some(t)) => cut(t, 40),
         (None, None) => String::new(),
     }
+}
+
+/// What the terminal shows now: its output played through a terminal
+/// emulator of its size, so programs that redraw (Claude Code, Codex) read as
+/// on screen rather than as every frame they drew.
+pub fn render_screen(output: &[u8], cols: u16, rows: u16) -> String {
+    let nz = |n: u16, d: u16| std::num::NonZeroU16::new(n).or(std::num::NonZeroU16::new(d)).expect("non-zero");
+    let mut parser = vt100::Parser::new(nz(rows, 40), nz(cols, 120), 0);
+    parser.process(output);
+    parser.screen().contents()
 }
 
 /// The end of a terminal's text, without trailing blank lines.
@@ -144,6 +191,33 @@ mod tests {
         assert_eq!(place(Some("/w/Haze/"), Some("fix login")), "Haze · fix login");
         assert_eq!(place(Some("/w/Haze"), Some("Haze")), "Haze");
         assert_eq!(place(None, None), "");
+    }
+
+    #[test]
+    fn renders_what_a_redrawing_program_shows() {
+        // A spinner redrawn in place, then a dialog drawn over it.
+        let out = "Thinking\u{1b}[1G\u{1b}[2KWorking…\r\n\u{1b}[1A\u{1b}[2K\
+                   Which framework?\r\n\u{1b}[2K❯ 1. React\r\n  2. Vue\r\n";
+        let screen = render_screen(out.as_bytes(), 40, 6);
+        assert_eq!(screen_tail(&screen, 10), "Which framework?\n❯ 1. React\n  2. Vue");
+        // The line-by-line reading keeps every frame instead.
+        assert!(crate::cli::plain_text(out).contains("Working"));
+    }
+
+    #[test]
+    fn describes_questions_and_plans() {
+        let input = json!({"questions": [
+            {"question": "Which framework?", "header": "UI", "multiSelect": false,
+             "options": [{"label": "React", "description": "Most used"}, {"label": "Vue", "description": ""}]},
+            {"question": "Tests?", "options": [{"label": "Yes"}]}
+        ]});
+        let (text, choices) = describe_question("AskUserQuestion", &input);
+        assert_eq!(text.unwrap(), "Which framework?\n  1. React — Most used\n  2. Vue\nTests?\n  1. Yes");
+        assert_eq!(choices, vec!["React", "Vue"]);
+        let (plan, choices) = describe_question("ExitPlanMode", &json!({"plan": "1. Do it"}));
+        assert_eq!(plan.unwrap(), "Plan:\n1. Do it");
+        assert!(choices.is_empty());
+        assert_eq!(describe_question("Bash", &json!({})), (None, vec![]));
     }
 
     #[test]
