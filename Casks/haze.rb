@@ -21,8 +21,10 @@ cask "haze" do
   app "Haze.app"
   binary "#{appdir}/Haze.app/Contents/Resources/haze"
 
+  # Best effort, like install.sh: macOS App Management protection can refuse
+  # xattr changes inside /Applications (EPERM), and that must not fail the install.
   postflight_steps do
-    run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/Haze.app"]
+    run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/Haze.app"], must_succeed: false
   end
 
   zap trash: [
