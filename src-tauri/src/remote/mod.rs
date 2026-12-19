@@ -850,22 +850,90 @@ fn tailscale_exe() -> Option<PathBuf> {
     on_path.into_iter().chain(known).find(|p| p.is_file())
 }
 
+/// Runs the tailscale command line. It may stop to wait for something to be
+/// turned on in the admin console (printing where): then that address is the
+/// error, rather than waiting for ever.
 fn tailscale(args: &[&str]) -> Result<String> {
+    use std::io::Read;
+    use std::process::Stdio;
     let exe = tailscale_exe().context("Tailscale is not installed")?;
-    let out = std::process::Command::new(exe)
+    let mut child = std::process::Command::new(exe)
         .args(args)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .context("cannot run tailscale")?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        bail!("tailscale {}: {}", args.join(" "), err.trim());
+    let output = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let readers: Vec<_> = [
+        child.stdout.take().map(|o| Box::new(o) as Box<dyn Read + Send>),
+        child.stderr.take().map(|e| Box::new(e) as Box<dyn Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|mut pipe| {
+        let output = output.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = pipe.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                output.lock().unwrap_or_else(|e| e.into_inner()).push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+        })
+    })
+    .collect();
+    let text = || output.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if let Some(link) = admin_link(&text()) {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!(
+                "{} Turn it on at {link} , then press Set Up with Tailscale again.",
+                first_line(&text())
+            );
+        }
+        if std::time::Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("tailscale {} did not finish: {}", args.join(" "), text().trim());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    for r in readers {
+        let _ = r.join();
     }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    let out = text();
+    if !status.success() {
+        if let Some(link) = admin_link(&out) {
+            bail!("{} Turn it on at {link} , then try again.", first_line(&out));
+        }
+        bail!("tailscale {}: {}", args.join(" "), out.trim());
+    }
+    Ok(out)
+}
+
+/// An admin-console address the command asks you to visit.
+fn admin_link(text: &str) -> Option<String> {
+    text.split_whitespace()
+        .find(|w| w.starts_with("https://login.tailscale.com/"))
+        .map(str::to_string)
+}
+
+fn first_line(text: &str) -> String {
+    text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").to_string()
 }
 
 /// This machine's name on the tailnet, as `https://<name>`.
 fn tailscale_url(status_json: &str) -> Result<String> {
-    let status: serde_json::Value = serde_json::from_str(status_json).context("unexpected tailscale status")?;
+    // Warnings may come before the document.
+    let json = status_json.find('{').map_or(status_json, |i| &status_json[i..]);
+    let status: serde_json::Value = serde_json::from_str(json).context("unexpected tailscale status")?;
     let name = status
         .pointer("/Self/DNSName")
         .and_then(|n| n.as_str())
@@ -879,7 +947,8 @@ fn tailscale_url(status_json: &str) -> Result<String> {
 /// `tailscale serve` (in the background, kept across restarts).
 pub fn web_tailscale() -> Result<RemoteState> {
     let config = load()?;
-    let url = tailscale_url(&tailscale(&["status", "--json"])?)?;
+    let status = tailscale(&["status", "--json"])?;
+    let url = tailscale_url(&status)?;
     let target = format!("http://127.0.0.1:{}", config.web.port);
     tailscale(&["serve", "--bg", "--https=443", &target])?;
     web_set(true, config.web.port, Some(url))
@@ -914,6 +983,14 @@ mod tests {
         let status = r#"{"Self":{"DNSName":"mac.tail1234.ts.net.","HostName":"mac"}}"#;
         assert_eq!(tailscale_url(status).unwrap(), "https://mac.tail1234.ts.net");
         assert!(tailscale_url(r#"{"Self":{"DNSName":""}}"#).is_err());
+    }
+
+    #[test]
+    fn finds_the_admin_console_link() {
+        let out = "\nServe is not enabled on your tailnet.\nTo enable, visit:\n\n         https://login.tailscale.com/f/serve?node=abc\n";
+        assert_eq!(admin_link(out).as_deref(), Some("https://login.tailscale.com/f/serve?node=abc"));
+        assert_eq!(first_line(out), "Serve is not enabled on your tailnet.");
+        assert_eq!(admin_link("ok"), None);
     }
 
     #[test]

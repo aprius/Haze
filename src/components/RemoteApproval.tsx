@@ -346,7 +346,18 @@ export function RemoteSection() {
           </div>
         </>
       )}
-      {error && <div className="modal-error">{error}</div>}
+      {error && (
+        <div className="modal-error">
+          {error}
+          {/https:\/\/\S+/.test(error) && (
+            <div>
+              <button className="btn small" onClick={() => void openUrl(error.match(/https:\/\/\S+/)![0])}>
+                Open Link
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </>
   );
 }
