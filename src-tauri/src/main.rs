@@ -12,6 +12,13 @@ fn main() {
     if args.len() == 1 && haze_lib::agent_hooks::run_notify_hook() {
         return;
     }
+    if args.get(1).map(String::as_str) == Some(haze_lib::remote::BRIDGE_FLAG) {
+        if let Err(e) = haze_lib::remote::bridge::run() {
+            eprintln!("haze remote bridge: {e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some(haze_lib::pty::HOST_FLAG) {
         if let Err(e) = haze_lib::pty::host::run() {
             eprintln!("haze pty host: {e:#}");

@@ -24,6 +24,7 @@ mod opencode_config;
 mod paths;
 mod procinfo;
 pub mod pty;
+pub mod remote;
 mod search;
 mod shell_env;
 mod state;
@@ -711,6 +712,58 @@ async fn agent_limits_report(
     blocking(move || agent_hooks::report_agent_limit(limit)).await
 }
 
+// ---------------------------------------------------------------- remote approval
+
+#[tauri::command]
+async fn remote_state() -> CmdResult<remote::RemoteState> {
+    blocking(remote::state).await
+}
+
+#[tauri::command]
+async fn remote_set_settings(settings: remote::Settings) -> CmdResult<remote::RemoteState> {
+    blocking(move || remote::set_settings(settings)).await
+}
+
+#[tauri::command]
+async fn remote_set_away(on: bool) -> CmdResult<remote::RemoteState> {
+    blocking(move || remote::set_away(on)).await
+}
+
+#[tauri::command]
+async fn remote_telegram_token(token: String) -> CmdResult<remote::RemoteState> {
+    blocking(move || remote::set_telegram_token(&token)).await
+}
+
+#[tauri::command]
+async fn remote_unpair(forget_bot: bool) -> CmdResult<remote::RemoteState> {
+    blocking(move || remote::unpair(forget_bot)).await
+}
+
+#[tauri::command]
+async fn remote_test() -> CmdResult<()> {
+    blocking(remote::send_test).await
+}
+
+#[tauri::command]
+async fn remote_web_set(enabled: bool, port: u16, url: Option<String>) -> CmdResult<remote::RemoteState> {
+    blocking(move || remote::web_set(enabled, port, url)).await
+}
+
+#[tauri::command]
+async fn remote_web_pair() -> CmdResult<remote::RemoteState> {
+    blocking(remote::web_pair).await
+}
+
+#[tauri::command]
+async fn remote_web_remove_device(id: String) -> CmdResult<remote::RemoteState> {
+    blocking(move || remote::web_remove_device(&id)).await
+}
+
+#[tauri::command]
+async fn remote_web_tailscale() -> CmdResult<remote::RemoteState> {
+    blocking(remote::web_tailscale).await
+}
+
 // ---------------------------------------------------------------- OpenCode providers
 
 #[tauri::command]
@@ -1365,6 +1418,10 @@ pub fn run() {
             // Starting the host overlaps with the webview loading.
             let warm = client.clone();
             std::thread::spawn(move || warm.warm());
+            // Remote approval on: its bridge runs (and is this version's).
+            std::thread::spawn(|| {
+                let _ = remote::ensure(false);
+            });
             #[cfg(windows)]
             std::thread::spawn(updates::remove_replaced_exes);
             app.manage(Pty::new(client));
@@ -1448,6 +1505,16 @@ pub fn run() {
             agent_session_summary,
             refresh_codex_quota,
             agent_limits_report,
+            remote_state,
+            remote_set_settings,
+            remote_set_away,
+            remote_telegram_token,
+            remote_unpair,
+            remote_test,
+            remote_web_set,
+            remote_web_pair,
+            remote_web_remove_device,
+            remote_web_tailscale,
             opencode_config,
             opencode_save_provider,
             opencode_remove_provider,

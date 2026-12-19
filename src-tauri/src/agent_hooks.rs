@@ -229,9 +229,21 @@ fn try_run_hook(args: &[String]) -> Result<()> {
         println!("{{}}");
     }
     let Ok(id) = std::env::var("HAZE_TERMINAL_ID") else {
+        // Outside Haze's terminals there is no badge, but a permission
+        // request can still go to the phone.
+        if matches!(agent, "claude" | "codex") && arg.is_none_or(|a| a == "PermissionRequest") {
+            let mut input = String::new();
+            let _ = std::io::stdin().take(1 << 20).read_to_string(&mut input);
+            let payload: serde_json::Value = serde_json::from_str(&input).unwrap_or_default();
+            let event = arg.or_else(|| payload.get("hook_event_name").and_then(|e| e.as_str()));
+            if event == Some("PermissionRequest") {
+                ask_phone(agent, &payload, None);
+            }
+        }
         return Ok(());
     };
     // Where the agent works, when this hook is it getting a prompt.
+    let mut permission_request: Option<serde_json::Value> = None;
     let mut prompt_in: Option<(PathBuf, Option<String>)> = None;
     let status = match (agent, arg) {
         // Codex `notify` passes its notification JSON as the last argument.
@@ -298,6 +310,9 @@ fn try_run_hook(args: &[String]) -> Result<()> {
                     .or_else(|| std::env::current_dir().ok())
                     .map(|dir| (dir, text));
             }
+            if event == "PermissionRequest" && matches!(agent, "claude" | "codex") {
+                permission_request = Some(payload.clone());
+            }
             let state = match agent {
                 "gemini" => gemini_state(&event, &payload),
                 "antigravity" => antigravity_state(&event, &payload),
@@ -327,7 +342,7 @@ fn try_run_hook(args: &[String]) -> Result<()> {
             &mut stream,
             &ClientMsg {
                 req: 0,
-                body: Request::Agent { id, status },
+                body: Request::Agent { id: id.clone(), status },
             },
         )
     });
@@ -335,7 +350,19 @@ fn try_run_hook(args: &[String]) -> Result<()> {
     if let Some((dir, prompt)) = prompt_in {
         let _ = checkpoint_turn(&dir, agent, prompt.as_deref());
     }
+    // After the state too: the badge shows waiting while the phone decides.
+    if let Some(payload) = permission_request {
+        ask_phone(agent, &payload, Some(&id));
+    }
     Ok(sent?)
+}
+
+/// Asks the phone when remote approval is on (and you are away), and prints
+/// the decision for the agent; nothing printed lets it ask in the terminal.
+fn ask_phone(agent: &str, payload: &serde_json::Value, terminal: Option<&str>) {
+    if let Some(decision) = crate::remote::ask(agent, payload, terminal) {
+        println!("{}", crate::remote::decision_output(&decision));
+    }
 }
 
 fn same_dir(a: &Path, b: &Path) -> bool {
@@ -631,9 +658,34 @@ fn install_hooks_in(
             .entry(*e)
             .or_insert_with(|| serde_json::json!([]));
         if let Some(arr) = list.as_array_mut() {
-            arr.push(serde_json::json!({ "hooks": [{ "type": "command", "command": command(e), "timeout": timeout }] }));
+            arr.push(serde_json::json!({ "hooks": [{ "type": "command", "command": command(e), "timeout": event_timeout(e, timeout) }] }));
         }
     }
+}
+
+/// A permission request may wait for an answer from the phone (see `remote`);
+/// the agents that have one (Claude Code, Codex) count it in seconds.
+fn event_timeout(event: &str, timeout: u64) -> u64 {
+    if event == "PermissionRequest" {
+        crate::remote::APPROVAL_HOOK_TIMEOUT
+    } else {
+        timeout
+    }
+}
+
+/// Haze's permission request hooks wait long enough for the phone (an older
+/// Haze installed them with the short timeout of the other events).
+fn approval_timeouts_ok(settings: &serde_json::Value) -> bool {
+    settings
+        .get("hooks")
+        .and_then(|h| h.get("PermissionRequest"))
+        .and_then(|g| g.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|g| g.get("hooks").and_then(|h| h.as_array()))
+        .flatten()
+        .filter(|h| is_ours(h))
+        .all(|h| h.get("timeout").and_then(|t| t.as_u64()).unwrap_or(0) >= crate::remote::APPROVAL_HOOK_TIMEOUT)
 }
 
 pub fn install_claude_in(settings: &mut serde_json::Value, command: &str) {
@@ -663,7 +715,8 @@ fn our_commands(settings: &serde_json::Value) -> Vec<(String, String)> {
 /// Installed, and whether every event runs this Haze's command.
 fn hooks_state(settings: &serde_json::Value, file: &HookFile) -> (bool, bool) {
     let ours = our_commands(settings);
-    let complete = ours.len() == file.events.len()
+    let complete = approval_timeouts_ok(settings)
+        && ours.len() == file.events.len()
         && file.events.iter().all(|e| {
             ours.iter()
                 .any(|(ev, cmd)| ev == e && *cmd == (file.command)(e))
@@ -2104,6 +2157,16 @@ mod tests {
         install_claude_in(&mut s, "\"/x/haze\" --agent-hook claude");
         install_claude_in(&mut s, "\"/x/haze\" --agent-hook claude");
         assert_eq!(s["model"], "opus");
+        // A permission request may wait for the phone; the others stay short.
+        assert_eq!(
+            s["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"],
+            crate::remote::APPROVAL_HOOK_TIMEOUT
+        );
+        assert_eq!(s["hooks"]["Stop"][1]["hooks"][0]["timeout"], 10);
+        assert!(approval_timeouts_ok(&s));
+        s["hooks"]["PermissionRequest"][0]["hooks"][0]["timeout"] = json!(10);
+        assert!(!approval_timeouts_ok(&s), "an older install needs an update");
+        install_claude_in(&mut s, "\"/x/haze\" --agent-hook claude");
         let stop = s["hooks"]["Stop"].as_array().unwrap();
         assert_eq!(stop.len(), 2, "user hook kept, ours added once");
         assert_eq!(s["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);

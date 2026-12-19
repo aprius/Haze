@@ -5364,6 +5364,31 @@ html:has(.float-external) body {
 .settings-row.static {
   cursor: default;
 }
+.remote-pair {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+.remote-pair img {
+  background: #fff;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+.remote-code {
+  font-family: var(--font-mono);
+  font-size: calc(var(--ui-font-size) * 22 / 13);
+  letter-spacing: 0.15em;
+  user-select: all;
+}
+.row-gap {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.remote-minutes {
+  width: 64px;
+  text-align: right;
+}
 .keymap-row {
   display: flex;
   align-items: center;

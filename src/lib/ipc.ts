@@ -626,6 +626,57 @@ export type HookAgent = "claude" | "codex" | "gemini" | "antigravity" | "opencod
 
 export type LimitAgent = "claude" | "codex" | "antigravity";
 
+/** Remote approval (remote/mod.rs): what goes to the phone, and when. */
+export interface RemoteSettings {
+  enabled: boolean;
+  when: "away" | "always";
+  idleMinutes: number;
+  waitMinutes: number;
+  notifyDone: boolean;
+  details: boolean;
+}
+
+export interface RemoteBridgeStatus {
+  version: string;
+  pid: number;
+  active: boolean;
+  idleSecs: number | null;
+  pending: number;
+  lastError: string | null;
+}
+
+export interface RemoteDevice {
+  id: string;
+  name: string;
+  created: number;
+  lastSeen: number;
+  push: boolean;
+}
+
+export interface RemoteWebState {
+  enabled: boolean;
+  port: number;
+  url: string | null;
+  devices: RemoteDevice[];
+  pairCode: string | null;
+  pairLink: string | null;
+  pairQr: string | null;
+  tailscale: boolean;
+}
+
+export interface RemoteState {
+  settings: RemoteSettings;
+  away: boolean;
+  tokenSet: boolean;
+  bot: string | null;
+  pairedUser: string | null;
+  paired: boolean;
+  pairLink: string | null;
+  pairCode: string | null;
+  web: RemoteWebState;
+  bridge: RemoteBridgeStatus | null;
+}
+
 export interface LimitWindow {
   usedPercent: number;
   resetsAt?: number | null;
@@ -786,6 +837,16 @@ export const api = {
   gitCheckpoints: (root: string) => invoke<Checkpoint[]>("git_checkpoints", { root }),
   gitChangesSince: (root: string, checkpoint: string) => invoke<ChangedFile[]>("git_changes_since", { root, checkpoint }),
   gitRestoreCheckpoint: (root: string, checkpoint: string, paths: string[]) => invoke<void>("git_restore_checkpoint", { root, checkpoint, paths }),
+  remoteState: () => invoke<RemoteState>("remote_state"),
+  remoteSetSettings: (settings: RemoteSettings) => invoke<RemoteState>("remote_set_settings", { settings }),
+  remoteSetAway: (on: boolean) => invoke<RemoteState>("remote_set_away", { on }),
+  remoteTelegramToken: (token: string) => invoke<RemoteState>("remote_telegram_token", { token }),
+  remoteUnpair: (forgetBot: boolean) => invoke<RemoteState>("remote_unpair", { forgetBot }),
+  remoteTest: () => invoke<void>("remote_test"),
+  remoteWebSet: (enabled: boolean, port: number, url: string | null) => invoke<RemoteState>("remote_web_set", { enabled, port, url }),
+  remoteWebPair: () => invoke<RemoteState>("remote_web_pair"),
+  remoteWebRemoveDevice: (id: string) => invoke<RemoteState>("remote_web_remove_device", { id }),
+  remoteWebTailscale: () => invoke<RemoteState>("remote_web_tailscale"),
   autoCheckpointsGet: () => invoke<boolean>("auto_checkpoints_get"),
   autoCheckpointsSet: (on: boolean) => invoke<void>("auto_checkpoints_set", { on }),
   gitDeleteCheckpoints: (root: string) => invoke<void>("git_delete_checkpoints", { root }),

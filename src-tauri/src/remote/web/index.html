@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2d2a2e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Haze">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-256.png">
+<link rel="icon" href="/icon-256.png">
+<title>Haze Remote</title>
+<style>
+  :root {
+    color-scheme: dark light;
+    --bg: #2d2a2e; --card: #363337; --text: #fcfcfa; --muted: #a9a5a6; --border: #49464a;
+    --accent: #78dce8; --ok: #a9dc76; --bad: #ff6188; --warn: #ffd866;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg: #faf4f2; --card: #fff; --text: #29242a; --muted: #706b6e; --border: #d3cdcc; --accent: #1c8ca8; --ok: #269d69; --bad: #e14775; --warn: #cc7a0a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-size: 16px; line-height: 1.4;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  header { display: flex; align-items: center; gap: 10px; padding: 14px 16px 6px; }
+  header img { width: 28px; height: 28px; border-radius: 6px; }
+  header h1 { font-size: 18px; margin: 0; flex: 1; }
+  main { padding: 6px 12px 40px; display: flex; flex-direction: column; gap: 10px; max-width: 640px; margin: 0 auto; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+  .card.done { opacity: .6; }
+  .card.approval.pending { border-color: var(--warn); }
+  .muted { color: var(--muted); font-size: 14px; }
+  .title { font-weight: 600; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .row.grow > * { flex: 1; }
+  pre { margin: 0; padding: 8px 10px; background: rgba(0,0,0,.25); border-radius: 8px; font: 12px/1.4 ui-monospace, Menlo, monospace;
+    white-space: pre-wrap; word-break: break-word; max-height: 40vh; overflow: auto; }
+  @media (prefers-color-scheme: light) { pre { background: rgba(0,0,0,.05); } }
+  button { font: inherit; font-size: 15px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--border);
+    background: transparent; color: var(--text); min-height: 44px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #19181a; font-weight: 600; }
+  button.ok { background: var(--ok); border-color: var(--ok); color: #19181a; font-weight: 600; }
+  button.bad { background: var(--bad); border-color: var(--bad); color: #fff; font-weight: 600; }
+  button.key { min-width: 48px; padding: 8px 10px; }
+  button:disabled { opacity: .5; }
+  input, textarea { font: inherit; font-size: 16px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border);
+    background: var(--bg); color: var(--text); width: 100%; }
+  .reply { display: flex; gap: 8px; }
+  .reply input { flex: 1; }
+  .outcome { font-weight: 600; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; background: var(--muted); }
+  .dot.working { background: var(--accent); } .dot.waiting { background: var(--warn); } .dot.done { background: var(--ok); } .dot.error { background: var(--bad); }
+  .status { font-size: 14px; }
+  .hidden { display: none !important; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 14px 4px 0; }
+  .error { color: var(--bad); font-size: 14px; }
+  .code { font-size: 22px; letter-spacing: .2em; text-transform: uppercase; text-align: center; }
+</style>
+</head>
+<body>
+<header>
+  <img src="/icon-256.png" alt="">
+  <h1>Haze</h1>
+  <button id="away" class="hidden"></button>
+</header>
+<main>
+  <section id="pair" class="card hidden">
+    <div class="title">Pair this phone with Haze</div>
+    <div class="muted">In Haze, open Settings → Remote → Web app and press Pair a Phone. Scan the QR code, or type the code it shows.</div>
+    <input id="pair-code" class="code" autocomplete="one-time-code" autocapitalize="characters" placeholder="CODE" maxlength="12">
+    <input id="pair-name" placeholder="Name for this device (e.g. My iPhone)" maxlength="60">
+    <button id="pair-go" class="primary">Pair</button>
+    <div id="pair-error" class="error"></div>
+  </section>
+  <section id="app" class="hidden">
+    <div id="notice" class="card hidden"></div>
+    <div id="status" class="status muted"></div>
+    <div id="items"></div>
+    <h2 id="agents-title">Agents</h2>
+    <div id="agents"></div>
+    <div class="row" style="margin-top: 24px">
+      <button id="unpair">Unpair this device</button>
+    </div>
+  </section>
+  <div id="error" class="error"></div>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

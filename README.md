@@ -29,7 +29,7 @@ When an AI agent writes most of the code, a full IDE is heavy and noisy, and a p
 
 ### Agents that never die
 
-Shells and agents run in a separate PTY host, so closing, crashing or updating Haze does not kill them. Status badges and desktop notifications for Claude Code, Codex, Gemini, Antigravity, OpenCode, Deep Code and Command Code.
+Shells and agents run in a separate PTY host, so closing, crashing or updating Haze does not kill them. Status badges and desktop notifications for Claude Code, Codex, Gemini, Antigravity, OpenCode, Deep Code and Command Code. Away from the desk, allow or deny their requests and answer them from your phone, through Telegram or Haze's own web app over Tailscale.
 
 [Docs →](docs/FEATURES.md#ai-agents)
 

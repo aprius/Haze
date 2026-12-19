@@ -1,4 +1,4 @@
-// Settings: fonts, layout style, background, keymap, AI agent hooks (opt-in, per agent), OpenCode model providers, notifications, GitHub/GitLab accounts, file nesting, updates.
+// Settings: fonts, layout style, background, keymap, AI agent hooks (opt-in, per agent), remote approval, OpenCode model providers, notifications, GitHub/GitLab accounts, file nesting, updates.
 import {
   ArrowUpCircle,
   Bot,
@@ -15,6 +15,7 @@ import {
   Plus,
   RotateCcw,
   Shuffle,
+  Smartphone,
   SkipForward,
   Sun,
   Type,
@@ -58,11 +59,12 @@ import { popupClosed } from "../store/ui";
 import { checkForUpdates, openRelease, updateLabel, updateNow, useUpdates } from "../store/updates";
 import { useWorkspace, type PerfContextMode } from "../store/workspace";
 import { GitAccountsSection } from "./GitAccounts";
+import { RemoteSection } from "./RemoteApproval";
 import { CommitMessageSection, OpenCodeModelsSection } from "./OpenCodeModels";
 import { toast } from "./Overlays";
 import { parseRuleIds } from "../lib/lsp/diagnostics";
 
-type Page = "appearance" | "background" | "editor" | "keymap" | "agents" | "models" | "vcs" | "project" | "unity" | "updates";
+type Page = "appearance" | "background" | "editor" | "keymap" | "agents" | "remote" | "models" | "vcs" | "project" | "unity" | "updates";
 
 // The page stays selected between openings.
 const useSettings = create<{ open: boolean; page: Page }>(() => ({ open: false, page: "appearance" }));
@@ -680,7 +682,7 @@ export function PageHeader({ title, desc, children }: { title: string; desc?: st
   );
 }
 
-function SwitchRow({ label, desc, checked, onChange }: { label: string; desc?: string; checked: boolean; onChange: (on: boolean) => void }) {
+export function SwitchRow({ label, desc, checked, onChange }: { label: string; desc?: string; checked: boolean; onChange: (on: boolean) => void }) {
   return (
     <label className="settings-row">
       <div className="settings-row-text">
@@ -1080,6 +1082,7 @@ const PAGES: { id: Page; name: string; icon: LucideIcon; body: () => ReactNode }
   { id: "editor", name: "Editor", icon: Code, body: () => <EditorSection /> },
   { id: "keymap", name: "Keymap", icon: Keyboard, body: () => <KeymapSection /> },
   { id: "agents", name: "AI Agents", icon: Bot, body: () => <AgentsSection /> },
+  { id: "remote", name: "Remote", icon: Smartphone, body: () => <RemoteSection /> },
   { id: "models", name: "AI Models", icon: BrainCircuit, body: () => (
       <>
         <OpenCodeModelsSection />
