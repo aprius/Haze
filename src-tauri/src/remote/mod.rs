@@ -53,6 +53,17 @@ pub enum When {
     Always,
 }
 
+/// What "away" means.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum Presence {
+    /// No keyboard or mouse input on the computer, in any app.
+    #[default]
+    Computer,
+    /// Not using Haze: another app is in front (or Haze is closed), or no input at all.
+    Haze,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct TelegramConfig {
@@ -122,7 +133,9 @@ impl Default for WebConfig {
 pub struct Config {
     pub enabled: bool,
     pub when: When,
-    /// Idle this long counts as away.
+    /// What counts as away.
+    pub presence: Presence,
+    /// Idle (or out of Haze) this long counts as away.
     pub idle_minutes: u32,
     /// An unanswered request goes back to the terminal after this long.
     pub wait_minutes: u32,
@@ -144,6 +157,7 @@ impl Default for Config {
         Self {
             enabled: false,
             when: When::Away,
+            presence: Presence::Computer,
             idle_minutes: 5,
             wait_minutes: 30,
             notify_done: true,
@@ -252,6 +266,9 @@ pub enum BridgeRequest {
     },
     Status,
     Quit,
+    /// From the Haze window: whether it is in front. The connection stays
+    /// open and carries every change; closing it (Haze quit) means not.
+    Presence { active: bool },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -266,6 +283,14 @@ pub struct Decision {
 pub struct BridgeStatus {
     pub version: String,
     pub pid: u32,
+    /// When its executable was built (modified, ms): a rebuild or an update
+    /// with the same version replaces it too.
+    #[serde(default)]
+    pub exe_stamp: Option<u64>,
+    /// Seconds since Haze was last in front (0: it is); `None` before Haze
+    /// reported.
+    #[serde(default)]
+    pub out_of_haze_secs: Option<u64>,
     /// Requests would go to the phone now.
     pub active: bool,
     /// Seconds since the last keyboard or mouse input; `None` where unknown.
@@ -438,6 +463,12 @@ pub fn decision_output(decision: &Decision) -> serde_json::Value {
 
 // ---------------------------------------------------------------- for the UI
 
+/// When the running executable's file was last written, in ms.
+pub(crate) fn exe_stamp() -> Option<u64> {
+    let modified = std::fs::metadata(std::env::current_exe().ok()?).ok()?.modified().ok()?;
+    Some(modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64)
+}
+
 pub fn bridge_status() -> Option<BridgeStatus> {
     match exchange(connect()?, &BridgeRequest::Status).ok()? {
         BridgeReply::Status { status } => Some(status),
@@ -465,9 +496,9 @@ pub fn ensure(restart: bool) -> Result<Option<BridgeStatus>> {
     let config = load()?;
     let wanted = config.wants_bridge();
     let running = bridge_status();
-    let outdated = running
-        .as_ref()
-        .is_some_and(|s| s.version != env!("CARGO_PKG_VERSION"));
+    let outdated = running.as_ref().is_some_and(|s| {
+        s.version != env!("CARGO_PKG_VERSION") || s.exe_stamp.is_none() || s.exe_stamp != exe_stamp()
+    });
     if running.is_some() && (restart || outdated || !wanted) {
         quit_bridge();
     } else if running.is_some() {
@@ -480,6 +511,57 @@ pub fn ensure(restart: bool) -> Result<Option<BridgeStatus>> {
     Ok(bridge_status())
 }
 
+// ---------------------------------------------------------------- Haze in front
+
+static FOCUS: std::sync::Mutex<Option<std::sync::mpsc::Sender<bool>>> = std::sync::Mutex::new(None);
+
+/// From the Haze window process: Haze came to the front (or left it). A
+/// thread keeps a connection to the bridge, when one runs, and tells it.
+pub fn report_focus(active: bool) {
+    let mut slot = FOCUS.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.is_none() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || keep_reporting(rx));
+        *slot = Some(tx);
+    }
+    if let Some(tx) = slot.as_ref() {
+        let _ = tx.send(active);
+    }
+}
+
+fn keep_reporting(rx: std::sync::mpsc::Receiver<bool>) {
+    use std::sync::mpsc::RecvTimeoutError;
+    let mut active = false;
+    let mut conn: Option<Stream> = None;
+    loop {
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(a) => active = a,
+            // Said again now and then: finds a bridge that started since.
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        // Latest state only.
+        while let Ok(a) = rx.try_recv() {
+            active = a;
+        }
+        if conn.is_none() {
+            conn = connect();
+        }
+        let line = format!("{}\n", serde_json::json!({"t": "presence", "active": active}));
+        if let Some(c) = conn.as_ref() {
+            if (&*c).write_all(line.as_bytes()).is_err() {
+                // The bridge restarted: tell the new one at once, if there is one.
+                conn = connect();
+                if let Some(c) = conn.as_ref() {
+                    if (&*c).write_all(line.as_bytes()).is_err() {
+                        conn = None;
+                    }
+                }
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- settings page
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -487,6 +569,7 @@ pub fn ensure(restart: bool) -> Result<Option<BridgeStatus>> {
 pub struct Settings {
     pub enabled: bool,
     pub when: When,
+    pub presence: Presence,
     pub idle_minutes: u32,
     pub wait_minutes: u32,
     pub notify_done: bool,
@@ -583,6 +666,7 @@ fn state_of(config: &Config, bridge: Option<BridgeStatus>) -> RemoteState {
         settings: Settings {
             enabled: config.enabled,
             when: config.when,
+            presence: config.presence,
             idle_minutes: config.idle_minutes,
             wait_minutes: config.wait_minutes,
             notify_done: config.notify_done,
@@ -608,6 +692,7 @@ pub fn set_settings(s: Settings) -> Result<RemoteState> {
     let config = update(|c| {
         c.enabled = s.enabled;
         c.when = s.when;
+        c.presence = s.presence;
         c.idle_minutes = s.idle_minutes.clamp(1, 240);
         c.wait_minutes = s.wait_minutes.clamp(1, MAX_WAIT_MINUTES);
         c.notify_done = s.notify_done;

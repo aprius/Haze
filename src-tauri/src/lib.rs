@@ -1357,6 +1357,8 @@ fn track_focus(window: &tauri::Window, event: &tauri::WindowEvent) {
     drop(focused);
     if now != was {
         let _ = window.app_handle().emit("app://active", now);
+        // Remote approval can count "not in Haze" as away.
+        remote::report_focus(now);
     }
 }
 

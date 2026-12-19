@@ -215,6 +215,13 @@ function presence(state: RemoteState): string {
   if (b.lastError) return `Cannot reach Telegram: ${b.lastError}`;
   const pending = b.pending ? ` ${b.pending} request${b.pending > 1 ? "s" : ""} waiting on the phone.` : "";
   if (b.active) return `Sending to your phone now.${pending}`;
+  if (state.settings.when === "always") return `Every request goes to your phone.${pending}`;
+  if (state.settings.presence === "haze") {
+    const out = b.outOfHazeSecs ?? 0;
+    return out > 0
+      ? `Out of Haze for ${Math.floor(out / 60)} min: requests go to your phone after ${state.settings.idleMinutes} min.${pending}`
+      : `Using Haze: requests stay in the terminal.${pending}`;
+  }
   if (b.idleSecs == null) return "At the computer (idle time is unknown on this system: use I'm Away, or /away in Telegram).";
   return `At the computer: requests stay in the terminal.${pending}`;
 }
@@ -290,8 +297,27 @@ export function RemoteSection() {
             {s.when === "away" && (
               <div className="settings-row static">
                 <div className="settings-row-text">
-                  <div>Away after idle (minutes)</div>
-                  <div className="muted small">No keyboard or mouse input for this long.</div>
+                  <div>Away means</div>
+                  <div className="muted small">
+                    {s.presence === "haze"
+                      ? "Haze is not the app in front (or is closed), or there is no input on the computer. Coming back to Haze hands an open request to the terminal."
+                      : "No keyboard or mouse input on the computer, in any app."}
+                  </div>
+                </div>
+                <div className="seg">
+                  {(["computer", "haze"] as const).map((p) => (
+                    <button key={p} className={"seg-btn" + (s.presence === p ? " on" : "")} onClick={() => set({ presence: p })}>
+                      {p === "computer" ? "Not Using the Computer" : "Not Using Haze"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {s.when === "away" && (
+              <div className="settings-row static">
+                <div className="settings-row-text">
+                  <div>Away after (minutes)</div>
+                  <div className="muted small">{s.presence === "haze" ? "Out of Haze, or with no input, for this long." : "No keyboard or mouse input for this long."}</div>
                 </div>
                 <NumberInput value={s.idleMinutes} min={1} max={240} onChange={(n) => set({ idleMinutes: n })} />
               </div>

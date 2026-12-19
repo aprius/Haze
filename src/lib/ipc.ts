@@ -630,6 +630,8 @@ export type LimitAgent = "claude" | "codex" | "antigravity";
 export interface RemoteSettings {
   enabled: boolean;
   when: "away" | "always";
+  /** What counts as away: no input on the computer, or not using Haze. */
+  presence: "computer" | "haze";
   idleMinutes: number;
   waitMinutes: number;
   notifyDone: boolean;
@@ -641,6 +643,7 @@ export interface RemoteBridgeStatus {
   pid: number;
   active: boolean;
   idleSecs: number | null;
+  outOfHazeSecs: number | null;
   pending: number;
   lastError: string | null;
 }

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use base64::Engine;
@@ -24,7 +24,7 @@ use serde::Serialize;
 
 use super::telegram::{self, Api, Row};
 use super::text::{agent_name, cut, describe_input, escape, place, screen_tail};
-use super::{idle, BridgeReply, BridgeRequest, BridgeStatus, Config, Decision, When};
+use super::{idle, BridgeReply, BridgeRequest, BridgeStatus, Config, Decision, Presence, When};
 use crate::pty::client::PtyClient;
 use crate::pty::now_ms;
 use crate::pty::protocol::{AgentStatus, Event, Reply, Request, SessionInfo};
@@ -141,8 +141,17 @@ struct Approval {
     origin: Origin,
 }
 
+/// Whether the Haze window is in front, as Haze last said.
+struct Front {
+    active: bool,
+    since: Instant,
+}
+
 pub struct Bridge {
+    /// When its executable was built, as it started.
+    exe_stamp: Option<u64>,
     config: Mutex<Config>,
+    front: Mutex<Front>,
     approvals: Mutex<HashMap<String, Approval>>,
     recent: Mutex<VecDeque<Item>>,
     sessions: Mutex<HashMap<String, SessionInfo>>,
@@ -163,7 +172,10 @@ pub fn run() -> Result<()> {
         return Ok(());
     };
     let bridge = Arc::new(Bridge {
+        exe_stamp: super::exe_stamp(),
         config: Mutex::new(config.clone()),
+        // Until Haze says otherwise: not in front (it may not be running).
+        front: Mutex::new(Front { active: false, since: Instant::now() }),
         approvals: Default::default(),
         recent: Default::default(),
         sessions: Default::default(),
@@ -258,17 +270,42 @@ impl Bridge {
         if config.when == When::Always {
             return Some(Origin::Always);
         }
-        let idle = idle::idle();
         if config.away {
             // At the keyboard a minute after saying away: back.
             let said_a_while_ago = now_ms().saturating_sub(config.away_since) > 60_000;
-            if said_a_while_ago && idle.is_some_and(|i| i < BACK_WITHIN) {
+            if said_a_while_ago && self.back(&config) {
                 self.set_away(false);
             } else {
                 return Some(Origin::Said);
             }
         }
-        idle.filter(|i| *i >= config.idle_limit()).map(|_| Origin::Idle)
+        let limit = config.idle_limit();
+        let idle = idle::idle().is_some_and(|i| i >= limit);
+        let out_of_haze = config.presence == Presence::Haze && self.out_of_haze() >= limit;
+        (idle || out_of_haze).then_some(Origin::Idle)
+    }
+
+    /// How long Haze has not been in front (zero while it is).
+    fn out_of_haze(&self) -> Duration {
+        let front = self.front.lock();
+        if front.active {
+            Duration::ZERO
+        } else {
+            front.since.elapsed()
+        }
+    }
+
+    fn set_front(&self, active: bool) {
+        let mut front = self.front.lock();
+        if front.active != active {
+            *front = Front { active, since: Instant::now() };
+        }
+    }
+
+    /// You are using the computer now (and, if away means out of Haze, Haze).
+    fn back(&self, config: &Config) -> bool {
+        let input = idle::idle().is_some_and(|i| i < BACK_WITHIN);
+        input && (config.presence == Presence::Computer || self.front.lock().active)
     }
 
     fn set_away(&self, on: bool) {
@@ -285,7 +322,9 @@ impl Bridge {
         BridgeStatus {
             version: env!("CARGO_PKG_VERSION").into(),
             pid: std::process::id(),
+            exe_stamp: self.exe_stamp,
             active: self.origin().is_some(),
+            out_of_haze_secs: Some(self.out_of_haze().as_secs()),
             idle_secs: idle::idle().map(|d| d.as_secs()),
             pending: self.approvals.lock().len(),
             last_error: self.last_error.lock().clone(),
@@ -322,11 +361,27 @@ impl Bridge {
 
     fn serve(self: Arc<Self>, conn: Stream) {
         let conn = Arc::new(conn);
+        let mut reader = BufReader::new(&*conn);
         let mut line = String::new();
-        if BufReader::new(&*conn).read_line(&mut line).unwrap_or(0) == 0 {
+        if reader.read_line(&mut line).unwrap_or(0) == 0 {
             return;
         }
         let reply = match serde_json::from_str::<BridgeRequest>(line.trim()) {
+            Ok(BridgeRequest::Presence { active }) => {
+                self.set_front(active);
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    if let Ok(BridgeRequest::Presence { active }) = serde_json::from_str(line.trim()) {
+                        self.set_front(active);
+                    }
+                }
+                // Haze quit (or crashed).
+                self.set_front(false);
+                return;
+            }
             Ok(BridgeRequest::Status) => BridgeReply::Status { status: self.status() },
             Ok(BridgeRequest::Quit) => {
                 let _ = answer(&conn, &BridgeReply::Ok);
@@ -526,8 +581,7 @@ impl Bridge {
                 }
                 Err(e) => self.error(e),
             }
-            let back = idle::idle().is_some_and(|i| i < BACK_WITHIN);
-            if !back {
+            if !self.back(&self.config()) {
                 continue;
             }
             let idle_ones: Vec<String> = self
@@ -999,14 +1053,19 @@ fn status_text(bridge: &Bridge) -> String {
     let when = match (config.when, config.away) {
         (When::Always, _) => "every request comes here".to_string(),
         (_, true) => "you said you are away".to_string(),
-        _ => match s.idle_secs {
-            Some(secs) => format!(
-                "idle {} min (away after {} min)",
-                secs / 60,
-                config.idle_minutes
-            ),
-            None => "idle time unknown here; send /away".to_string(),
-        },
+        _ => {
+            let idle = match s.idle_secs {
+                Some(secs) => format!("idle {} min", secs / 60),
+                None => "idle time unknown here (send /away)".to_string(),
+            };
+            match (config.presence, s.out_of_haze_secs) {
+                (Presence::Haze, Some(0)) => format!("Haze in front, {idle} (away after {} min)", config.idle_minutes),
+                (Presence::Haze, Some(secs)) => {
+                    format!("out of Haze {} min, {idle} (away after {} min)", secs / 60, config.idle_minutes)
+                }
+                _ => format!("{idle} (away after {} min)", config.idle_minutes),
+            }
+        }
     };
     format!(
         "{} {}\nWaiting on you: {}\nHaze {}",
