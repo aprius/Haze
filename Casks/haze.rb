@@ -3,8 +3,8 @@
 #   brew install --cask haze
 #   haze update
 cask "haze" do
-  version "1.0.55"
-  sha256 "edf786537032a1af9af8ac6b3bbbdca4fa81d272125b1f0694576793d35bbef0"
+  version "1.0.56"
+  sha256 "88e49a7d414fbbe3255e5e3669f3a901e242118a8caee6c64d4ab45959c07255"
 
   url "https://github.com/aprius/Haze/releases/download/v#{version}/Haze_#{version}_universal.dmg"
   name "Haze"
