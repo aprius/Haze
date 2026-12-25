@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FsChange, GitChange, GitStatus } from "../lib/ipc";
-import { affectsGit, cappedDelay, isIgnored, mergeStatus, refreshGit, useTree } from "./tree";
+import type { DirEntry, FsChange, GitChange, GitStatus } from "../lib/ipc";
+import { affectsGit, cappedDelay, isIgnored, mergeStatus, refreshDirs, refreshGit, useTree } from "./tree";
 
 const ipc = vi.hoisted(() => ({
   statusCalls: 0,
@@ -9,11 +9,15 @@ const ipc = vi.hoisted(() => ({
   full: null as GitStatus | null,
   part: null as GitStatus | null,
   scoped: [] as string[][],
+  /** Names each directory lists. */
+  listing: {} as Record<string, string[]>,
 }));
 
 vi.mock("../lib/ipc", () => ({
   errorMessage: String,
   api: {
+    listDir: async (dir: string): Promise<DirEntry[]> =>
+      (ipc.listing[dir] ?? []).map((name) => ({ name, path: `${dir}/${name}`, isDir: false, isSymlink: false, nestedUnder: null })),
     gitStatus: () =>
       new Promise<GitStatus>((resolve) => {
         ipc.statusCalls++;
@@ -45,7 +49,7 @@ describe("affectsGit", () => {
       p: {
         status: { isRepo: true, root: "/r", branch: "main", files: { "/r/bin": "ignored", "/r/A.cs": "modified" }, changes: [] },
         changedDirs: new Set(["/r"]),
-        ignored: ["/r/bin", "C:/w/obj"],
+        ignored: new Set(["/r/bin", "C:/w/obj"]),
       },
     },
   });
@@ -168,5 +172,52 @@ describe("scoped refreshGit", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(ipc.scoped).toHaveLength(1);
     expect(ipc.statusCalls).toBe(calls + 5);
+  });
+});
+
+describe("refreshDirs", () => {
+  it("reloads the changed directories and keeps the state when nothing differs", async () => {
+    ipc.listing = { "/w": ["a.cs"], "/w/d": ["b.cs"] };
+    useTree.setState({ dirs: { "/w": { loading: true }, "/w/d": { loading: true } } });
+    await refreshDirs("/w", "all", true);
+    const before = useTree.getState().dirs;
+    expect(before["/w/d"]).toMatchObject({ entries: [{ name: "b.cs" }] });
+
+    await refreshDirs("/w", "all", true);
+    expect(useTree.getState().dirs).toBe(before);
+
+    // Both changed on disk, but only `d` is asked for (spelled with a trailing separator).
+    ipc.listing = { "/w": ["z.cs"], "/w/d": ["b.cs", "c.cs"] };
+    await refreshDirs("/w", ["/w/d/"], true);
+    const after = useTree.getState().dirs;
+    expect(after["/w"]).toBe(before["/w"]);
+    expect(after["/w/d"]).toMatchObject({ entries: [{ name: "b.cs" }, { name: "c.cs" }] });
+  });
+});
+
+describe("an unchanged git status", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    ipc.full = null;
+  });
+
+  it("keeps the view, and any difference replaces it", async () => {
+    vi.useFakeTimers();
+    const run = async (full: GitStatus) => {
+      ipc.full = full;
+      refreshGit("u", "/r");
+      await vi.advanceTimersByTimeAsync(0);
+      return useTree.getState().git.u;
+    };
+    const make = (staged = false) => st({ "/r/a/b/A.cs": "modified", "/r/a/b/B.cs": "modified", "/r/bin": "ignored" }, [{ ...ch("a/b/A.cs", "modified"), staged }, ch("a/b/B.cs", "modified")]);
+    const first = await run(make());
+    expect([...first.changedDirs].sort()).toEqual(["/r", "/r/a", "/r/a/b"]);
+    expect(await run(make())).toBe(first);
+    // Staging alone changes no file's status.
+    const staged = await run(make(true));
+    expect(staged).not.toBe(first);
+    expect(staged.status.changes[0].staged).toBe(true);
+    const branch = await run({ ...make(true), branch: "dev" });
+    expect(branch.status.branch).toBe("dev");
   });
 });

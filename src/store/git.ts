@@ -93,7 +93,10 @@ function unsavedIn(projectId: string, root: string): string[] {
 
 function showChanges(projectId: string): void {
   const g = gitChanges.get(projectId);
-  if (g) patchRepo(projectId, { changes: withUnsaved(g.changes, unsavedIn(projectId, g.root)) });
+  if (!g) return;
+  const changes = withUnsaved(g.changes, unsavedIn(projectId, g.root));
+  // The same list as shown (see tree.ts): the Commit window and change markers have it already.
+  if (changes !== repo(projectId).changes) patchRepo(projectId, { changes });
 }
 
 // Changes come from the file tree's `git status` (one run serves both).

@@ -202,8 +202,8 @@ pub fn rank(root: &str, files: &[String], query: &str, limit: usize) -> Vec<File
     let pattern = Pattern::parse(&query, CaseMatching::Smart, Normalization::Smart);
     let mut matcher = Matcher::new(Config::DEFAULT.match_paths());
     let mut buf = Vec::new();
-    let mut hits: Vec<(u32, &String, usize)> = Vec::new();
-    for (i, rel) in files.iter().enumerate() {
+    let mut hits: Vec<(u32, &String)> = Vec::new();
+    for rel in files {
         let name = rel.rsplit('/').next().unwrap_or(rel);
         if !want_meta && name.ends_with(".meta") {
             continue;
@@ -217,25 +217,31 @@ pub fn rank(root: &str, files: &[String], query: &str, limit: usize) -> Vec<File
         }
         .map(|s| s + kind_bonus(name));
         if let Some(s) = score {
-            hits.push((s, rel, i));
+            hits.push((s, rel));
         }
     }
     // Ties: shorter file name first (`Orders.cs` before `OrdersTests.cs`), then shorter path.
     let name_len = |rel: &str| rel.rsplit('/').next().map_or(rel.len(), str::len);
-    hits.sort_by(|a, b| {
+    let order = |a: &(u32, &String), b: &(u32, &String)| {
         b.0.cmp(&a.0)
             .then(name_len(a.1).cmp(&name_len(b.1)))
             .then(a.1.len().cmp(&b.1.len()))
             .then(a.1.cmp(b.1))
-    });
-    hits.truncate(limit);
+    };
+    // A short query matches most of a large project: only the hits shown are
+    // sorted, as sorting all of them took far longer than matching.
+    if hits.len() > limit {
+        hits.select_nth_unstable_by(limit, order);
+        hits.truncate(limit);
+    }
+    hits.sort_unstable_by(order);
     let sep = if root.contains('\\') && !root.contains('/') {
         "\\"
     } else {
         "/"
     };
     hits.into_iter()
-        .map(|(score, rel, _)| {
+        .map(|(score, rel)| {
             let name = rel.rsplit('/').next().unwrap_or(rel);
             let mut indices = Vec::new();
             if !path_query {
@@ -317,6 +323,31 @@ mod tests {
             rank("/r", &files, "player.meta", 10)[0].rel,
             "Assets/Player.meta"
         );
+    }
+
+    #[test]
+    fn a_limit_keeps_the_best_hits_in_order() {
+        let files: Vec<String> = (0..500)
+            .map(|i| {
+                format!(
+                    "Assets/D{}/Player{}.{}",
+                    i % 7,
+                    i * 37 % 500,
+                    ["cs", "png"][i % 2]
+                )
+            })
+            .collect();
+        let rels = |limit| -> Vec<String> {
+            rank("/r", &files, "player", limit)
+                .into_iter()
+                .map(|h| h.rel)
+                .collect()
+        };
+        let all = rels(files.len());
+        assert_eq!(all.len(), files.len());
+        for limit in [0, 1, 60, 499, 1000] {
+            assert_eq!(rels(limit), all[..limit.min(all.len())]);
+        }
     }
 
     #[test]

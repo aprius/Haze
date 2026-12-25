@@ -2,7 +2,7 @@
 // Not persisted; rebuilt from disk on startup.
 import { create } from "zustand";
 import { api, errorMessage, type DirEntry, type FsChange, type GitChange, type GitStatus } from "../lib/ipc";
-import { ancestors, isWithin, join } from "../lib/path";
+import { ancestors, dirname, isWithin, join } from "../lib/path";
 import { resolvePackages, type UnityPackage } from "../lib/treeRows";
 
 export type DirState = { entries: DirEntry[] } | { loading: true } | { error: string };
@@ -12,7 +12,7 @@ export interface GitView {
   /** Directories containing changes, colored like their files. */
   changedDirs: Set<string>;
   /** Ignored paths, `/`-separated without a trailing slash. */
-  ignored: string[];
+  ignored: Set<string>;
 }
 
 interface TreeState {
@@ -52,6 +52,16 @@ export async function loadUnityPackages(root: string): Promise<void> {
   }
 }
 
+function sameEntries(a: DirEntry[], b: DirEntry[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((x, i) => {
+      const y = b[i];
+      return x.path === y.path && x.name === y.name && x.isDir === y.isDir && x.isSymlink === y.isSymlink && x.nestedUnder === y.nestedUnder;
+    })
+  );
+}
+
 const inflight = new Map<string, Promise<void>>();
 /** Forced reloads asked for while a listing was in flight: it may predate the change. */
 const again = new Map<string, Promise<void>>();
@@ -76,7 +86,12 @@ export function loadDir(path: string, nest: boolean, force = false): Promise<voi
   const p = api
     .listDir(path, nest)
     .then(
-      (entries) => useTree.setState((s) => ({ dirs: { ...s.dirs, [path]: { entries } } })),
+      (entries) =>
+        useTree.setState((s) => {
+          const old = s.dirs[path];
+          // Reloaded and still the same (most are): no new state, which would rebuild and redraw the tree.
+          return old && "entries" in old && sameEntries(old.entries, entries) ? s : { dirs: { ...s.dirs, [path]: { entries } } };
+        }),
       (e) => useTree.setState((s) => ({ dirs: { ...s.dirs, [path]: { error: errorMessage(e) } } })),
     )
     .finally(() => inflight.delete(path));
@@ -87,12 +102,9 @@ export function loadDir(path: string, nest: boolean, force = false): Promise<voi
 /** Reloads cached listings under `root` (all of them, or just `dirs`). */
 export async function refreshDirs(root: string, dirs: string[] | "all", nest: boolean): Promise<void> {
   const cached = Object.keys(useTree.getState().dirs).filter((d) => isWithin(d, root));
-  const targets = dirs === "all" ? cached : cached.filter((d) => dirs.some((x) => sameDir(x, d)));
+  const wanted = dirs === "all" ? null : new Set(dirs.map(slashes));
+  const targets = wanted ? cached.filter((d) => wanted.has(slashes(d))) : cached;
   await Promise.all(targets.map((d) => loadDir(d, nest, true)));
-}
-
-function sameDir(a: string, b: string): boolean {
-  return a.replace(/\\/g, "/").replace(/\/+$/, "") === b.replace(/\\/g, "/").replace(/\/+$/, "");
 }
 
 /** Longest a debounced git refresh waits while changes keep coming. */
@@ -166,7 +178,16 @@ function relTo(top: string, path: string): string | null {
   return p.startsWith(t + "/") ? p.slice(t.length + 1) : null;
 }
 
-const covers = (rels: string[], rel: string) => rels.some((s) => rel === s || rel.startsWith(s + "/"));
+/**
+ * Whether `path` (`/`-separated) is in `set` or below one that is. Looks up
+ * each of its parents: with thousands of ignored or changed files, comparing
+ * with every entry took tens of milliseconds per change.
+ */
+function covers(set: Set<string>, path: string): boolean {
+  if (!set.size) return false;
+  for (let i = path.length; i > 0; i = path.lastIndexOf("/", i - 1)) if (set.has(path.slice(0, i))) return true;
+  return false;
+}
 
 /**
  * `prev` with what `part`, the status of `rels` only, says about them: entries
@@ -175,18 +196,27 @@ const covers = (rels: string[], rel: string) => rels.some((s) => rel === s || re
  */
 export function mergeStatus(prev: GitStatus, part: GitStatus, rels: string[]): GitStatus {
   const top = prev.root!;
+  const scope = new Set(rels);
   const files: GitStatus["files"] = {};
   for (const [path, st] of Object.entries(prev.files)) {
     const rel = relTo(top, path);
-    if (rel === null || !covers(rels, rel)) files[path] = st;
+    if (rel === null || !covers(scope, rel)) files[path] = st;
   }
   Object.assign(files, part.files);
   // By path: git can name an entry above the scope (`?? nested/` for a repository inside), which `prev` has too.
-  const byRel = new Map(prev.changes.filter((c) => !covers(rels, c.rel)).map((c) => [c.rel, c]));
+  const byRel = new Map(prev.changes.filter((c) => !covers(scope, c.rel)).map((c) => [c.rel, c]));
   for (const c of part.changes) byRel.set(c.rel, c);
   const rank = (c: GitChange) => (c.status === "untracked" ? 1 : 0);
   const changes = [...byRel.values()].sort((a, b) => rank(a) - rank(b) || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
   return { ...prev, branch: part.branch, files, changes };
+}
+
+function sameStatus(a: GitStatus, b: GitStatus): boolean {
+  if (a.isRepo !== b.isRepo || a.root !== b.root || a.branch !== b.branch || a.changes.length !== b.changes.length) return false;
+  const sameChange = (x: GitChange, y: GitChange) => x.rel === y.rel && x.oldRel === y.oldRel && x.status === y.status && x.staged === y.staged;
+  if (!a.changes.every((c, i) => sameChange(c, b.changes[i]))) return false;
+  const paths = Object.keys(a.files);
+  return paths.length === Object.keys(b.files).length && paths.every((p) => a.files[p] === b.files[p]);
 }
 
 /** The status `scope` asks for: scoped and merged when it can be, else the whole tree. */
@@ -199,8 +229,9 @@ async function loadStatus(projectId: string, root: string, scope: Scope): Promis
   // Outside the repository (or its root): only a full status says.
   if (rels.some((r) => r === null)) return api.gitStatus(root);
   const scoped = rels as string[];
+  const scopedSet = new Set(scoped);
   // A staged rename needs both of its sides in one status, and a rule change in a .gitignore anything.
-  const renamed = (cs: GitChange[]) => cs.some((c) => c.oldRel !== null && (covers(scoped, c.rel) || covers(scoped, c.oldRel)));
+  const renamed = (cs: GitChange[]) => cs.some((c) => c.oldRel !== null && (covers(scopedSet, c.rel) || covers(scopedSet, c.oldRel)));
   if (renamed(prev.changes) || scoped.some((r) => /(^|\/)\.gitignore$/.test(r))) return api.gitStatus(root);
   try {
     const part = await api.gitStatusPaths(prev.root, paths);
@@ -226,13 +257,21 @@ async function runStatus(projectId: string, root: string): Promise<void> {
   pendingScope.delete(projectId);
   try {
     const status = await loadStatus(projectId, root, scope);
+    const prev = useTree.getState().git[projectId]?.status;
+    // An agent saving a file that is already modified: nothing to redraw.
+    if (prev && sameStatus(prev, status)) {
+      statusListeners.forEach((l) => l(projectId, prev));
+      return;
+    }
     const changedDirs = new Set<string>();
-    const ignored: string[] = [];
+    const ignored = new Set<string>();
     for (const [path, st] of Object.entries(status.files)) {
       if (st === "ignored") {
-        ignored.push(slashes(path));
+        ignored.add(slashes(path));
         continue;
       }
+      // Its folder is in already, so are the ones above.
+      if (changedDirs.has(dirname(path))) continue;
       for (const a of ancestors(path, root)) changedDirs.add(a);
     }
     useTree.setState((s) => ({ git: { ...s.git, [projectId]: { status, changedDirs, ignored } } }));
@@ -252,8 +291,7 @@ const slashes = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
 export function isIgnored(view: GitView | undefined, path: string): boolean {
   if (!view) return false;
   if (view.status.files[path] === "ignored") return true;
-  const p = slashes(path);
-  return view.ignored.some((i) => p === i || p.startsWith(i + "/"));
+  return covers(view.ignored, slashes(path));
 }
 
 /**
