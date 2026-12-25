@@ -8,6 +8,7 @@ While you are away from the computer, Haze sends your agents' requests to your p
 
 The phone is reached through **Telegram**, through **Haze's own web app** over Tailscale, or through both at once.
 
+- [Compare Telegram and the web app](#compare-telegram-and-the-web-app)
 - [How it works](#how-it-works)
 - [Before you start](#before-you-start)
 - [Set up Telegram](#set-up-telegram)
@@ -16,6 +17,23 @@ The phone is reached through **Telegram**, through **Haze's own web app** over T
 - [Using it](#using-it)
 - [Privacy and security](#privacy-and-security)
 - [Troubleshooting](#troubleshooting)
+
+## Compare Telegram and the web app
+
+| Feature | Telegram | Web app over Tailscale |
+|---|---|---|
+| Setup and pairing | Create a bot and pair one private chat. No VPN required. | Install Tailscale on both devices and enable HTTPS. Pair multiple devices, each with its own QR code or pairing code. |
+| Allow, deny, or give a reason | Tap buttons in the chat and reply to the bot to give a reason. | Use the request card. **Allow** and **Deny** also appear on supported push notifications. |
+| Answer agent questions or review plans | Tap named options or terminal keys. Reply to the message to type text. | Tap named options or terminal keys. Type text in the request card. |
+| Notify when an agent finishes and send a follow-up | Reply to the completion message with the next prompt. | Open the completion card and use **Next prompt…**. |
+| List running agents and their states | Send `/list` for a snapshot. | Open the **Agents** list for an automatically refreshed view. |
+| Open and control an agent's terminal on demand | Terminal actions are tied to an agent message. | With *Include commands and terminal output* on, open an agent's terminal from the **Agents** list whenever you need it. |
+| Set away or back | Send `/away` or `/back`. | Tap **I'm Away** or **I'm Back**. |
+| Phone notifications | Telegram app notifications. | Web Push with browser permission. On iOS/iPadOS 16.4 or later, add Haze to the Home Screen to enable them. |
+| Data path | Bot messages go through Telegram's cloud and lack end-to-end encryption. [Telegram Privacy Policy](https://www.telegram.org/privacy#3-3-1-cloud-chats) | App traffic uses HTTPS within your tailnet. Notification content is end-to-end encrypted through Web Push. [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve), [Web Push encryption](https://www.rfc-editor.org/info/rfc8291/) |
+
+> [!WARNING]
+> **Prefer the web app over Tailscale for sensitive projects.** With *Include commands and terminal output* on by default, Telegram messages can include commands, file names, and terminal output that may reveal secrets. Turn that setting off to limit what Haze sends through Telegram. Agent names, folders, and terminal tab names can still appear in messages. With both channels enabled, Haze can still send messages through Telegram.
 
 ## How it works
 

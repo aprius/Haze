@@ -9,7 +9,8 @@ import { useEffect, useRef, useState } from "react";
 import { codeFontFamily, loadCodeFont, useFonts } from "../lib/fonts";
 import { api, type AgentSessionSummary } from "../lib/ipc";
 import { isWindows, matches, shortcutLabel } from "../lib/keymap";
-import { findPathCandidates, parseOscCwd } from "../lib/termLinks";
+import { openExternal } from "../lib/openLink";
+import { findPathCandidates, parseOscCwd, urlLinks } from "../lib/termLinks";
 import { afterSplitDrag, splitDragging } from "../lib/splitDrag";
 import { terminalTheme, useGlass, useTheme } from "../lib/theme";
 import { agentBadge, agentName, agentSessionSummary, ago, checkLines, closeTerminal, dismissAgentSession, failedChecks, interruptedWhat, isChecking, newTerminal, reconcileViews, resumeAgent, shownState, subscribeSession, syncSessions, terminalsListening, useTerminals } from "../store/terminals";
@@ -140,6 +141,15 @@ function createView(id: string, project: Project): View {
     cursorBlink: true,
     theme: terminalTheme(),
     allowTransparency: useGlass.getState().on,
+    // Links a program names itself (OSC 8). Their text can say anything, so
+    // hovering shows where they go. xterm passes on http(s) ones only.
+    linkHandler: {
+      activate(event, url) {
+        if (event.ctrlKey || event.metaKey) openExternal(url);
+      },
+      hover: (_, url) => void (el.title = url),
+      leave: () => el.removeAttribute("title"),
+    },
   });
   const fit = new FitAddon();
   const search = new SearchAddon();
@@ -253,6 +263,22 @@ function createView(id: string, project: Project): View {
     if ((["projectView", "closeTab", "nextTab", "previousTab"] as const).some((c) => matches(e, c))) return false;
     typing = isTextKey(e);
     return !typing;
+  });
+
+  term.registerLinkProvider({
+    provideLinks(y, callback) {
+      const links = urlLinks(term.buffer.active, y).map(
+        ({ url, range }): ILink => ({
+          range,
+          text: url,
+          decorations: { underline: true, pointerCursor: true },
+          activate(event) {
+            if (event.ctrlKey || event.metaKey) openExternal(url);
+          },
+        }),
+      );
+      callback(links.length ? links : undefined);
+    },
   });
 
   // Only absolute paths are cached: relative ones depend on the directory the shell is in now.

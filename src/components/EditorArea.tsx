@@ -1,12 +1,13 @@
 import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { AlertCircle, AlertTriangle, Check, ChevronDown, Lightbulb, X } from "lucide-react";
-import { Component, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
+import { Component, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { create } from "zustand";
 import { DefinitionAction, SymbolNavigationAction } from "monaco-editor/editor/contrib/gotoSymbol/browser/goToCommands.js";
 import { disposeBuffer, ensureBuffer, filePath, getModel, isVirtualPath, metaDirty, reloadBuffer, reloadingFromDisk, saveBuffer, useBuffers } from "../lib/buffers";
 import { api, errorMessage, type BlameLine } from "../lib/ipc";
 import { codeFontOptions, languageFor, monaco, suggestOptions } from "../lib/monaco";
+import { isExternalLink, openExternal } from "../lib/openLink";
 import { monacoTheme } from "../lib/theme";
 import { basename, dirname, extname, isWithin, join, relative } from "../lib/path";
 import { clearUnusedMarks, csharpAnswers, csharpCanFormat, csharpFormatLines, findImplementations, findUsages, importsForPaste, prepareRename, renameSymbol, setCodeVisionAuthor } from "../lib/lsp/csharp";
@@ -722,7 +723,7 @@ function ImageView({ path }: { path: string }) {
   );
 }
 
-function MarkdownPreview({ path }: { path: string }) {
+function MarkdownPreview({ project, path }: { project: Project; path: string }) {
   const [html, setHtml] = useState("");
   useEffect(() => {
     const model = getModel(path);
@@ -745,7 +746,27 @@ function MarkdownPreview({ path }: { path: string }) {
       sub.dispose();
     };
   }, [path]);
-  return <div className="markdown-body" dangerouslySetInnerHTML={{ __html: html }} />;
+  // Never the webview's own way: it would leave the app for the page.
+  const onClick = (e: ReactMouseEvent) => {
+    const href = (e.target as Element).closest("a")?.getAttribute("href");
+    if (href == null) return;
+    e.preventDefault();
+    if (isExternalLink(href)) return openExternal(href);
+    // A file next to this one (`docs/GIT.md#setup`); not `#heading` or another scheme.
+    const raw = href.replace(/[?#].*$/, "");
+    if (!raw || /^[a-z][\w+.-]*:/i.test(raw)) return;
+    let file = raw;
+    try {
+      file = decodeURIComponent(raw);
+    } catch {
+      // A plain `%` in the name.
+    }
+    void api
+      .resolvePaths([dirname(path)], null, [file])
+      .then(([found]) => (found ? useWorkspace.getState().openFile(project.id, found) : toast(`File not found: ${file}`, "error")))
+      .catch((err) => toast(errorMessage(err), "error"));
+  };
+  return <div className="markdown-body" onClick={onClick} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 /**
@@ -1835,7 +1856,7 @@ function EditorGroupView({ project, group }: { project: Project; group: L.Editor
         )}
         {diff && <DiffView key={active} spec={diff} />}
         {merge && <MergeView key={active} project={project} spec={merge} />}
-        {showMd && <MarkdownPreview path={active!} />}
+        {showMd && <MarkdownPreview project={project} path={active!} />}
         {image && <ImageView path={active!} />}
         {!active && (
           <div className="editor-empty">

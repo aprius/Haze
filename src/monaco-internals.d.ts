@@ -32,9 +32,20 @@ declare module "monaco-editor/platform/hover/browser/hover.js" {
   export class WorkbenchHoverDelegate {}
 }
 declare module "monaco-editor/editor/standalone/browser/standaloneServices.js" {
+  import type { IOpenerService } from "monaco-editor/platform/opener/common/opener.js";
   export const StandaloneServices: {
+    get(id: typeof IOpenerService): IOpenerService;
     initialize(overrides: object): { createInstance(ctor: unknown, ...args: unknown[]): unknown };
   };
+}
+
+// Opens the links of every editor (see lib/monaco.ts).
+declare module "monaco-editor/platform/opener/common/opener.js" {
+  import type * as monaco from "monaco-editor";
+  export interface IOpenerService {
+    registerOpener(opener: { open(target: string | monaco.Uri): Promise<boolean> }): monaco.IDisposable;
+  }
+  export const IOpenerService: { readonly service: IOpenerService };
 }
 
 // Exported by vite.config.ts (exposeMonacoWindows).

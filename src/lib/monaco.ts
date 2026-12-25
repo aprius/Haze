@@ -3,6 +3,7 @@ import * as monaco from "monaco-editor";
 import { setHoverDelegateFactory } from "monaco-editor/base/browser/ui/hover/hoverDelegateFactory.js";
 import { WorkbenchHoverDelegate } from "monaco-editor/platform/hover/browser/hover.js";
 import { StandaloneServices } from "monaco-editor/editor/standalone/browser/standaloneServices.js";
+import { IOpenerService } from "monaco-editor/platform/opener/common/opener.js";
 // Monaco's own `new URL(worker, import.meta.url)` is copied by Vite without
 // its imports, so the worker (diff computation, word suggestions) would fail.
 // Vite's `?worker` import bundles it properly.
@@ -11,6 +12,7 @@ import JsonWorker from "monaco-editor/languages/features/json/json.worker?worker
 import { csharpLanguage } from "./csharpGrammar";
 import { registerShaderLanguages } from "./shaderGrammar";
 import { findColors, formatColor } from "./unity/colors";
+import { isExternalLink, openExternal } from "./openLink";
 import { codeFontFamily, codeLineHeight, loadCodeFont, useFonts } from "./fonts";
 import { monacoTheme, useGlass, useTheme } from "./theme";
 import { useWorkspace } from "../store/workspace";
@@ -286,6 +288,18 @@ const pointHoversAtRoot = () => {
 };
 // After the editor's constructor, which sets it once its base class (where this fires) is done.
 monaco.editor.onDidCreateEditor(() => queueMicrotask(pointHoversAtRoot));
+
+// Links in the code, hovers and problems go to the browser: Monaco's own way is
+// `window.open`, which Haze refuses. Not `registerLinkOpener`, which passes the
+// link parsed: writing it out again loses escapes (`%26` in a query).
+StandaloneServices.get(IOpenerService).registerOpener({
+  async open(target) {
+    const url = typeof target === "string" ? target : encodeURI(target.toString(true));
+    if (!isExternalLink(url)) return false;
+    openExternal(url);
+    return true;
+  },
+});
 
 /** Font options for a new editor; open editors follow later changes below. */
 export const codeFontOptions = () => {
